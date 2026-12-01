@@ -73,6 +73,7 @@ plugins/
       afkkicker.sma        Move idle players to spec, kick after timeout
       highpingkicker.sma   Warn then kick high-ping players
       advertisements.sma   Rotating chat messages (server info, commands)
+      grenade_trajectory.sma Predicted grenade arc (Kurtis, v0.1); plugins.ini only (scoutz/knife)
       movement.sma         Climb and surf modes: run timer (buttons or zones), checkpoints, top lists, semiclip
   metamod/
     plugins.ini            Metamod plugin list (loads AMX Mod X)
