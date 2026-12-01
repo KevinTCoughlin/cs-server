@@ -1,4 +1,14 @@
 # SPDX-License-Identifier: MIT
+# Weekly check of the Containerfile pins against upstream.
+#
+# The job stays green when a newer release exists. It keeps a single issue
+# titled "Upstream component updates" (label upstream-update): opened on the
+# first outdated pin, body replaced when that set changes, reopened if it was
+# closed, and closed when every pin that could be checked matches. A lookup
+# that fails is not an update and is not "current", so it does not close the
+# issue. This workflow does not change a pin or publish an image.
+#
+# GITHUB_TOKEN is limited to contents: read (checkout) and issues: write.
 name: Version Check
 
 on:
@@ -9,79 +19,372 @@ on:
 
 permissions:
   contents: read
+  issues: write
+
+# One run at a time so two checks cannot open two issues.
+concurrency:
+  group: version-check
+  cancel-in-progress: false
 
 jobs:
   check-versions:
     name: Check upstream component versions
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
 
     steps:
       - uses: actions/checkout@v7
 
       - name: Check ReHLDS / ReGameDLL / Metamod-R / ReAPI / AMX Mod X versions
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          outdated=0
+          # cs-server-version-check-begin
+          set -euo pipefail
+
+          repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
+          server_url=${GITHUB_SERVER_URL:?GITHUB_SERVER_URL is required}
+          run_id=${GITHUB_RUN_ID:?GITHUB_RUN_ID is required}
+
+          issue_title="Upstream component updates"
+          issue_label="upstream-update"
+          marker="<!-- cs-server-version-check -->"
+          fp_prefix="<!-- cs-server-version-check-fingerprint: "
+          # layout-1 is hashed into the fingerprint. Bump it when the issue
+          # wording changes so the next run rewrites an existing issue.
+          body_layout="layout-1"
+
+          updates=$(mktemp)
+          unknowns=$(mktemp)
+          body_file=$(mktemp)
+          trap 'rm -f "$updates" "$unknowns" "$body_file"' EXIT
+
+          issue_number=""
+          issue_state=""
+          issue_fp=""
+          now=""
+          run_url="${server_url}/${repository}/actions/runs/${run_id}"
+
+          if [ ! -f Containerfile ]; then
+            echo "error: Containerfile not found in ${PWD}" >&2
+            exit 1
+          fi
+
+          pin_value() {
+            local name="$1" value
+            value=$(grep -m1 "^ARG ${name}=" Containerfile || true)
+            value=${value#*=}
+            value=${value//[[:space:]]/}
+            if [ -z "$value" ]; then
+              echo "error: Containerfile is missing ARG ${name}" >&2
+              exit 1
+            fi
+            printf '%s\n' "$value"
+          }
+
+          safe_token() {
+            case "$1" in
+              "" | *[!A-Za-z0-9._+-]*) return 1 ;;
+              *) return 0 ;;
+            esac
+          }
+
+          cell() {
+            printf '%s' "$1" | tr '\n\r|`' '    '
+          }
+
+          record_unknown() {
+            printf '%s\t%s\n' "$1" "$2" >> "$unknowns"
+          }
+
+          record_update() {
+            printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$updates"
+          }
 
           check_github_release() {
-            local label="$1" repo="$2" current="$3" latest
-            latest=$(gh release list --repo "$repo" --limit 1 --json tagName -q '.[0].tagName' 2>/dev/null || echo "")
+            local label="$1" repo="$2" current="$3" json latest url
+            json=$(gh release list --repo "$repo" --limit 1 --json tagName 2>/dev/null) || json=""
+            if [ -z "$json" ]; then
+              echo "⚠  ${label}: could not fetch latest release (current: ${current})"
+              record_unknown "$label" "$current"
+              return 0
+            fi
+            latest=$(printf '%s\n' "$json" | jq -r '.[0].tagName // empty') || exit 1
             if [ -z "$latest" ]; then
               echo "⚠  ${label}: could not fetch latest release (current: ${current})"
-              return
+              record_unknown "$label" "$current"
+              return 0
             fi
             if [ "$latest" = "$current" ]; then
               echo "✓  ${label}: ${current} (up to date)"
-            else
-              echo "✗  ${label}: ${current} → ${latest} (update available)"
-              outdated=$((outdated + 1))
+              return 0
             fi
+            echo "✗  ${label}: ${current} → ${latest} (update available)"
+            url=""
+            if safe_token "$latest"; then
+              url="https://github.com/${repo}/releases/tag/${latest}"
+            fi
+            record_update "$label" "$current" "$latest" "$url"
           }
 
-          rehlds=$(    grep -m1 '^ARG REHLDS_VERSION='    Containerfile | cut -d= -f2)
-          regamedll=$( grep -m1 '^ARG REGAMEDLL_VERSION=' Containerfile | cut -d= -f2)
-          metamod=$(   grep -m1 '^ARG METAMOD_VERSION='   Containerfile | cut -d= -f2)
-          reapi=$(     grep -m1 '^ARG REAPI_VERSION='     Containerfile | cut -d= -f2)
-
-          check_github_release "ReHLDS"       "rehlds/ReHLDS"       "$rehlds"
-          check_github_release "ReGameDLL_CS" "rehlds/ReGameDLL_CS" "$regamedll"
-          check_github_release "Metamod-R"    "rehlds/Metamod-R"    "$metamod"
-          check_github_release "ReAPI"        "rehlds/ReAPI"        "$reapi"
-
-          # AMX Mod X — nightly builds at amxmodx.org; find the highest build number
           amxx_build_available() {
-            local build="$1"
-            curl -fsI "https://www.amxmodx.org/amxxdrop/1.10/amxmodx-1.10.0-git${build}-base-linux.tar.gz" >/dev/null &&
-            curl -fsI "https://www.amxmodx.org/amxxdrop/1.10/amxmodx-1.10.0-git${build}-cstrike-linux.tar.gz" >/dev/null
+            local build="$1" base cstrike
+            base="https://www.amxmodx.org/amxxdrop/1.10/amxmodx-1.10.0-git${build}-base-linux.tar.gz"
+            cstrike="https://www.amxmodx.org/amxxdrop/1.10/amxmodx-1.10.0-git${build}-cstrike-linux.tar.gz"
+            curl -fsI --max-time 30 "$base" >/dev/null && curl -fsI --max-time 30 "$cstrike" >/dev/null
           }
 
-          amxx_current=$(grep -m1 '^ARG AMXMODX_BUILD=' Containerfile | cut -d= -f2)
-          amxx_latest=""
-          while read -r build; do
-            [ -n "$build" ] || continue
-            if amxx_build_available "$build"; then
-              amxx_latest="$build"
-              break
+          check_amxx() {
+            local current="$1" listing builds amxx_latest url
+            listing=$(curl -fsSL --max-time 30 "https://www.amxmodx.org/amxxdrop/1.10/" 2>/dev/null || true)
+            builds=$(printf '%s\n' "$listing" | grep -oP 'amxmodx-1\.10\.0-git\K[0-9]+(?=-base-linux\.tar\.gz)' | sort -nru || true)
+            amxx_latest=""
+            if [ -n "$builds" ]; then
+              # Not a pipe: amxx_latest has to survive the loop.
+              while IFS= read -r build; do
+                if [ -z "$build" ]; then
+                  continue
+                fi
+                if amxx_build_available "$build"; then
+                  amxx_latest=$build
+                  break
+                fi
+              done < <(printf '%s\n' "$builds")
             fi
-          done < <(
-            curl -fsSL "https://www.amxmodx.org/amxxdrop/1.10/" 2>/dev/null \
-              | grep -oP 'amxmodx-1\.10\.0-git\K[0-9]+(?=-base-linux\.tar\.gz)' \
-              | sort -nru
-          )
-          if [ -z "$amxx_latest" ]; then
-            echo "⚠  AMX Mod X: could not fetch latest downloadable build (current: ${amxx_current})"
-          elif [ "$amxx_latest" = "$amxx_current" ]; then
-            echo "✓  AMX Mod X: build ${amxx_current} (up to date)"
-          else
-            echo "✗  AMX Mod X: build ${amxx_current} → ${amxx_latest} (update available)"
-            outdated=$((outdated + 1))
-          fi
+            if [ -z "$amxx_latest" ]; then
+              echo "⚠  AMX Mod X: could not fetch latest downloadable build (current: ${current})"
+              record_unknown "AMX Mod X" "$current"
+              return 0
+            fi
+            if [ "$amxx_latest" = "$current" ]; then
+              echo "✓  AMX Mod X: build ${current} (up to date)"
+              return 0
+            fi
+            echo "✗  AMX Mod X: build ${current} → ${amxx_latest} (update available)"
+            url=""
+            if safe_token "$amxx_latest"; then
+              url="https://www.amxmodx.org/amxxdrop/1.10/amxmodx-1.10.0-git${amxx_latest}-base-linux.tar.gz"
+            fi
+            record_update "AMX Mod X" "$current" "$amxx_latest" "$url"
+          }
 
-          echo ""
-          if [ "$outdated" -gt 0 ]; then
-            echo "${outdated} component(s) have updates available — please update Containerfile."
-            exit 1
-          else
+          fingerprint() {
+            {
+              printf '%s\n' "$body_layout"
+              if [ -s "$updates" ]; then
+                awk -F '\t' '{ printf "u\t%s\t%s\t%s\n", $1, $2, $3 }' "$updates"
+              fi
+              if [ -s "$unknowns" ]; then
+                awk -F '\t' '{ printf "q\t%s\t%s\n", $1, $2 }' "$unknowns"
+              fi
+            } | LC_ALL=C sort | cksum | awk '{ printf "%s-%s", $1, $2 }'
+          }
+
+          update_summary() {
+            awk -F '\t' 'NF >= 3 { printf "%s %s -> %s; ", $1, $2, $3 }' "$updates" | sed 's/; $//'
+          }
+
+          write_updates_body() {
+            local label current latest url
+            issue_fp=$(fingerprint) || exit 1
+            {
+              printf '%s\n' "$marker"
+              printf '%s%s -->\n' "$fp_prefix" "$issue_fp"
+              printf '\n'
+              printf '%s\n' 'Pinned components in Containerfile are behind upstream.'
+              printf '\n'
+              printf '%s\n' '| Component | Pinned | Latest |'
+              printf '%s\n' '| --- | --- | --- |'
+              while IFS=$'\t' read -r label current latest url; do
+                if [ -z "$label" ]; then
+                  continue
+                fi
+                if [ -n "$url" ]; then
+                  printf '| %s | %s | [%s](%s) |\n' "$(cell "$label")" "$(cell "$current")" "$(cell "$latest")" "$url"
+                else
+                  printf '| %s | %s | %s |\n' "$(cell "$label")" "$(cell "$current")" "$(cell "$latest")"
+                fi
+              done < "$updates"
+              if [ -s "$unknowns" ]; then
+                printf '\n'
+                printf '%s\n' 'These components could not be checked, so they are not treated as current:'
+                printf '\n'
+                while IFS=$'\t' read -r label current; do
+                  if [ -z "$label" ]; then
+                    continue
+                  fi
+                  printf -- '- %s (pinned %s)\n' "$(cell "$label")" "$(cell "$current")"
+                done < "$unknowns"
+              fi
+              printf '\n'
+              printf 'Checked at %s. [Workflow run](%s)\n' "$now" "$run_url"
+              printf '\n'
+              printf '%s\n' 'The pins are updated by hand. Closing this issue does not change Containerfile; the next check reopens it while an update remains.'
+            } > "$body_file"
+          }
+
+          write_unknown_body() {
+            local label current
+            issue_fp=$(fingerprint) || exit 1
+            {
+              printf '%s\n' "$marker"
+              printf '%s%s -->\n' "$fp_prefix" "$issue_fp"
+              printf '\n'
+              printf '%s\n' 'No pinned component that could be checked is behind upstream. These checks did not finish, so this issue stays open:'
+              printf '\n'
+              while IFS=$'\t' read -r label current; do
+                if [ -z "$label" ]; then
+                  continue
+                fi
+                printf -- '- %s (pinned %s)\n' "$(cell "$label")" "$(cell "$current")"
+              done < "$unknowns"
+              printf '\n'
+              printf 'Checked at %s. [Workflow run](%s)\n' "$now" "$run_url"
+              printf '\n'
+              printf '%s\n' 'The pins are updated by hand. This issue stays open until a later run can check every component.'
+            } > "$body_file"
+          }
+
+          ensure_label() {
+            gh label create "$issue_label" \
+              --repo "$repository" \
+              --color FBCA04 \
+              --description "Pinned Containerfile component is behind upstream" \
+              --force >/dev/null
+          }
+
+          find_issue() {
+            local json row
+            json=$(gh issue list \
+              --repo "$repository" \
+              --label "$issue_label" \
+              --state all \
+              --limit 50 \
+              --json number,title,state,body) || exit 1
+            row=$(printf '%s' "$json" | jq -r \
+              --arg title "$issue_title" \
+              --arg marker "$marker" \
+              '[.[] | select(.title == $title or ((.body // "") | contains($marker)))] | sort_by([if ((.state // "") | ascii_upcase) == "OPEN" then 0 else 1 end, .number]) | .[0] // empty | "\(.number)\t\((.state // "") | ascii_upcase)"') || exit 1
+            issue_number=""
+            issue_state=""
+            if [ -n "$row" ]; then
+              issue_number=${row%%$'\t'*}
+              issue_state=${row#*$'\t'}
+            fi
+          }
+
+          issue_fingerprint() {
+            gh issue view "$issue_number" --repo "$repository" --json body \
+              | jq -r '.body // ""' \
+              | awk -v prefix="$fp_prefix" '
+                  index($0, prefix) == 1 {
+                    line = substr($0, length(prefix) + 1)
+                    sub(/ -->$/, "", line)
+                    print line
+                    exit
+                  }
+                '
+          }
+
+          create_issue() {
+            local url
+            url=$(gh issue create \
+              --repo "$repository" \
+              --title "$issue_title" \
+              --label "$issue_label" \
+              --body-file "$body_file")
+            issue_number=${url##*/}
+            issue_state=OPEN
+            if [ -z "$issue_number" ]; then
+              echo "error: gh issue create did not return an issue URL" >&2
+              exit 1
+            fi
+            echo "Opened ${url}"
+          }
+
+          apply_body() {
+            local reopened="$1" note="$2" current
+            if [ -z "$issue_fp" ]; then
+              echo "error: internal: issue body was not built" >&2
+              exit 1
+            fi
+            current=$(issue_fingerprint) || exit 1
+            if [ "$current" = "$issue_fp" ]; then
+              echo "Issue #${issue_number} already has this list."
+              return 0
+            fi
+            gh issue edit "$issue_number" --repo "$repository" --title "$issue_title" --body-file "$body_file" >/dev/null
+            echo "Updated issue #${issue_number}."
+            if [ "$reopened" -eq 0 ] && [ -n "$note" ]; then
+              gh issue comment "$issue_number" --repo "$repository" --body "$note" >/dev/null
+            fi
+          }
+
+          sync_issue() {
+            local update_count unknown_count summary note
+            update_count=$(wc -l < "$updates" | tr -d '[:space:]')
+            unknown_count=$(wc -l < "$unknowns" | tr -d '[:space:]')
+            now=$(date -u '+%Y-%m-%d %H:%M UTC')
+            summary=""
+            if [ "$update_count" -gt 0 ]; then
+              summary=$(update_summary)
+            fi
+
+            ensure_label
+            find_issue
+
+            if [ "$update_count" -gt 0 ]; then
+              write_updates_body
+              echo "${update_count} component(s) have updates available."
+              if [ -z "$issue_number" ]; then
+                create_issue
+                return 0
+              fi
+              if [ "$issue_state" != "OPEN" ]; then
+                gh issue reopen "$issue_number" --repo "$repository" >/dev/null
+                gh issue comment "$issue_number" --repo "$repository" \
+                  --body "Upstream updates are available again as of ${now}: ${summary}. [Workflow run](${run_url})" >/dev/null
+                issue_state=OPEN
+                echo "Reopened issue #${issue_number}."
+                apply_body 1 ""
+                return 0
+              fi
+              note="The upstream update list changed as of ${now}: ${summary}. [Workflow run](${run_url})"
+              apply_body 0 "$note"
+              return 0
+            fi
+
+            if [ "$unknown_count" -gt 0 ]; then
+              echo "${unknown_count} component(s) could not be checked."
+              if [ -n "$issue_number" ] && [ "$issue_state" = "OPEN" ]; then
+                write_unknown_body
+                note="A version lookup failed as of ${now}, so this issue stays open. [Workflow run](${run_url})"
+                apply_body 0 "$note"
+              fi
+              return 0
+            fi
+
             echo "All components are up to date."
-          fi
+            if [ -n "$issue_number" ] && [ "$issue_state" = "OPEN" ]; then
+              gh issue comment "$issue_number" --repo "$repository" \
+                --body "All pinned components match upstream as of ${now}. [Workflow run](${run_url})" >/dev/null
+              gh issue close "$issue_number" --repo "$repository" --reason completed >/dev/null
+              echo "Closed issue #${issue_number}."
+            fi
+          }
+
+          rehlds=$(pin_value REHLDS_VERSION) || exit 1
+          regamedll=$(pin_value REGAMEDLL_VERSION) || exit 1
+          metamod=$(pin_value METAMOD_VERSION) || exit 1
+          reapi=$(pin_value REAPI_VERSION) || exit 1
+          amxx_current=$(pin_value AMXMODX_BUILD) || exit 1
+
+          check_github_release "ReHLDS" "rehlds/ReHLDS" "$rehlds"
+          check_github_release "ReGameDLL_CS" "rehlds/ReGameDLL_CS" "$regamedll"
+          check_github_release "Metamod-R" "rehlds/Metamod-R" "$metamod"
+          check_github_release "ReAPI" "rehlds/ReAPI" "$reapi"
+          check_amxx "$amxx_current"
+          sync_issue
+          exit 0
+          # cs-server-version-check-end
