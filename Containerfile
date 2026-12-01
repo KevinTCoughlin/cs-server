@@ -240,7 +240,7 @@ WORKDIR /hlds/${GAME}/addons/amxmodx/scripting
 RUN chmod +x amxxpc && mkdir -p /out && \
     plugins="metrics.sma" && \
     if [ "${GAME}" = cstrike ]; then \
-        plugins="scoutzknivez.sma match.sma movement.sma autobhop.sma AQS.sma rtv.sma websitebot.sma afkkicker.sma highpingkicker.sma advertisements.sma metrics.sma"; \
+        plugins="scoutzknivez.sma match.sma movement.sma autobhop.sma AQS.sma rtv.sma websitebot.sma afkkicker.sma highpingkicker.sma advertisements.sma grenade_trajectory.sma metrics.sma"; \
     elif [ "${GAME}" = dod ]; then \
         plugins="metrics.sma dodmode.sma"; \
     fi && \

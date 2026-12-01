@@ -787,6 +787,7 @@ image without them, `mode nipper` refuses with "no playable map".
 | `afkkicker.amxx` | Moves idle players to spectator after 60s, kicks after 3min |
 | `highpingkicker.amxx` | Warns then kicks players exceeding 150ms average ping |
 | `advertisements.amxx` | Rotating chat messages with server info and commands |
+| `grenade_trajectory.amxx` | Predicted grenade arc while attack is held ([Kurtis, v0.1](https://amx.host-v.ru/downloads/?b=196)). Loaded with scoutz and knife (`plugins.ini`) |
 | `antiflood.amxx` | Chat spam prevention (built-in AMX Mod X) |
 
 ### Adding Quake Sounds
