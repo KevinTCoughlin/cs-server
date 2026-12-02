@@ -3,8 +3,10 @@
 <!--
   launchd agent for the CS 1.6 server under Apple `container` (macOS
   counterpart of quadlet/scoutzknivez.container). Rendered into
-  ~/Library/LaunchAgents by `ops/cs-server install`; __REPO__ and __HOME__
-  are substituted there.
+  ~/Library/LaunchAgents by `ops/cs-server install`. Placeholders
+  (__REPO__ __HOME__ __LABEL__ __LOGS__ __PORT__ __INSTANCE__) are
+  substituted there. A named instance gets its own label and log directory;
+  CS_INSTANCE and CS_PORT are stored here so `serve` starts that server.
 
   KeepAlive restarts only on a non-zero exit (crash, killed VM), so a
   graceful `cs-server stop` / `container stop` stays stopped.
@@ -12,7 +14,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.kevintcoughlin.cs-server</string>
+  <string>__LABEL__</string>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
@@ -36,10 +38,14 @@
   <dict>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>CS_INSTANCE</key>
+    <string>__INSTANCE__</string>
+    <key>CS_PORT</key>
+    <string>__PORT__</string>
   </dict>
   <key>StandardOutPath</key>
-  <string>__HOME__/Library/Logs/cs-server/server.log</string>
+  <string>__LOGS__/server.log</string>
   <key>StandardErrorPath</key>
-  <string>__HOME__/Library/Logs/cs-server/server.log</string>
+  <string>__LOGS__/server.log</string>
 </dict>
 </plist>

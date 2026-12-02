@@ -4,6 +4,9 @@
   Nipper Friday schedule for the Apple `container` server: runs
   `scripts/mode.sh container auto` on Friday 17:00 and Saturday 04:00 local
   time. Rendered into ~/Library/LaunchAgents by `cs-server friday enable`.
+  Placeholders (__REPO__ __HOME__ __LABEL__ __LOGS__ __NAME__) are
+  substituted there. A named instance gets its own label, and
+  CS_CONTAINER_NAME selects that server's container.
 
   launchd runs a missed calendar job once on wake; that's safe because `auto`
   picks the mode from the current time and the plugin ignores a switch to the
@@ -12,7 +15,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.kevintcoughlin.cs-server.friday</string>
+  <string>__LABEL__</string>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
@@ -47,10 +50,12 @@
   <dict>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>CS_CONTAINER_NAME</key>
+    <string>__NAME__</string>
   </dict>
   <key>StandardOutPath</key>
-  <string>__HOME__/Library/Logs/cs-server/friday.log</string>
+  <string>__LOGS__/friday.log</string>
   <key>StandardErrorPath</key>
-  <string>__HOME__/Library/Logs/cs-server/friday.log</string>
+  <string>__LOGS__/friday.log</string>
 </dict>
 </plist>

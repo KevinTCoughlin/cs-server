@@ -408,7 +408,7 @@ just logs           # follow output; `just rcon "status"` sends console commands
 just lan            # restart with sv_lan 1 so non-Steam (Xash3D) clients can join; `just lan off` reverts
 ```
 
-`just install` uses `ops/cs-server`, the macOS counterpart of the Quadlet unit: a launchd agent (`ops/launchd/com.kevintcoughlin.cs-server.plist`) that starts at login, restarts on crashes, and stops gracefully with the in-game countdown. `ops/cs-server` also has `update`, `restart`, `stop`, `start` and `uninstall`. Put `MAP=…`, `BOTS=…` etc. in `~/.config/cs-server/env`.
+`just install` uses `ops/cs-server`, the macOS counterpart of the Quadlet unit: a launchd agent (`ops/launchd/com.kevintcoughlin.cs-server.plist`) that starts at login, restarts on crashes, and stops gracefully with the in-game countdown. `ops/cs-server` also has `update`, `restart`, `stop`, `start` and `uninstall`. Put `MAP=…`, `BOTS=…` etc. in `~/.config/cs-server/env`. A second server is `CS_INSTANCE=<name> CS_PORT=<port> ops/cs-server install` (see [Several servers on one host](#several-servers-on-one-host)).
 
 **Performance** (M-series, 2 vCPUs, 20 slots, 10 bots, `sys_ticrate 1000`, `pingboost 2`): ~250 server FPS, ~80% of the VM's CPU, ~340 MiB RAM. That is plenty for a LAN or friends server; for a busy public server, use a Linux x86 host. `CS_MEMORY` / `CS_CPUS` change the VM size (default 640 MB / 2 CPUs: HLDS under qemu holds ~240 MiB RSS, and the game loop is one thread). `ops/cs-server build`/`update` stop the image builder VM afterwards unless it was already running (`CS_KEEP_BUILDER=1` keeps it).
 
@@ -931,7 +931,15 @@ curl -fsSL https://raw.githubusercontent.com/KevinTCoughlin/cs-server/main/insta
 - Budget about 350 MB of RAM and one busy CPU thread per server with bots.
 - From a checkout, Compose takes the same three values and a project name:
   `CS_CONTAINER_NAME=cs-b PORT=27016 CS_STATE_VOLUME=cs-server-state-b podman compose -p cs-b up -d`.
-- macOS (`ops/cs-server`) runs one server; instances there are not supported yet.
+- On macOS, from a checkout: `CS_INSTANCE=match2 CS_PORT=27016 ops/cs-server install`.
+  The container is `cs-server-match2`, config and saved state are
+  `~/.config/cs-server-match2/` (state in its `state/` folder), and the
+  launchd label is `com.kevintcoughlin.cs-server-match2`. Pass the same
+  variables to `status`, `stop`, `restart`, `rcon`, `mode`, `friday` and `uninstall`.
+  The image and the `cs-server` command are shared, and removed when the last
+  server is uninstalled. `just up` stays the one foreground server. Apple
+  `container` on a Mac is still a manual check; `tests/ops_test.sh` covers
+  the names, ports and state paths.
 
 ## LAN party
 
