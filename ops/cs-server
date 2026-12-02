@@ -23,9 +23,20 @@
 #   cs-server uninstall      remove agent, container and image (config kept)
 #   cs-server serve          foreground run; what the launchd agent executes
 #
-# Config lives in ~/.config/cs-server (same as install.sh on Linux); what the
+# CS_INSTANCE=<name> runs another server beside the first: container
+# cs-server-<name>, config ~/.config/cs-server-<name> (state in its state/
+# folder) and launchd label com.kevintcoughlin.cs-server-<name>. The name is
+# lowercase letters, digits and hyphens, at most 32 characters. Unset, the
+# names stay scoutzknivez, ~/.config/cs-server and com.kevintcoughlin.cs-server.
+# CS_PORT is that server's UDP port (default 27015); each server needs its own.
+# The launchd agent stores both, so a later `serve` does not depend on the
+# shell that installed it. Pass the same variables to status, stop, restart,
+# rcon, mode, friday and uninstall. The image and the cs-server command are
+# shared. Uninstall removes them only when this was the last server.
+#
+# Config lives in that directory (same layout as install.sh on Linux); what the
 # server writes (bans, admins, stats, logs) is kept in its state/ folder. Optional
-# ~/.config/cs-server/env holds KEY=VALUE overrides (MAP, MAXPLAYERS, BOTS,
+# <config>/env holds KEY=VALUE overrides (MAP, MAXPLAYERS, BOTS,
 # MAPCYCLE, MODE, LAN_MODE, NOMASTER, FASTDL_URL, LOGS, LOG_RETENTION_DAYS,
 # LOGADDRESS). Network rcon is off: `cs-server
 # rcon` uses the local console. CS_RCON=1 on `install` generates an
@@ -42,17 +53,10 @@ set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 SCRIPT_PATH=$(readlink -f "${BASH_SOURCE[0]}")
 REPO=$(cd "${SCRIPT_PATH%/*}/.." && pwd)
-NAME="scoutzknivez"
 IMAGE="localhost/cs-server:latest"
-PORT=27015
 MEMORY="${CS_MEMORY:-640M}"
 CPUS="${CS_CPUS:-2}"
-CONFIG_DIR="${HOME}/.config/cs-server"
-STATE_DIR="${CONFIG_DIR}/state"
-LOGS="${HOME}/Library/Logs/cs-server"
 LA_DIR="${HOME}/Library/LaunchAgents"
-LABEL="com.kevintcoughlin.cs-server"
-FRIDAY_LABEL="${LABEL}.friday"
 GUI="gui/$(id -u)"
 CONFIG_FILES=(server.cfg mapcycle.txt mapcycle-dust2.txt mapcycle-nipper.txt mapcycle-nipper-xmas.txt mapcycle-climb.txt mapcycle-surf.txt mapcycle-movement.txt)
 
@@ -62,6 +66,32 @@ log() {
     printf '%s %s\n' "${ts}" "$*"
 }
 die() { echo "error: $*" >&2; exit 1; }
+
+# The unnamed server keeps the names every earlier release used. A named one
+# gets its own container, config directory, state folder and launchd label,
+# the same split install.sh makes on Linux. The port inside the container
+# equals the published port: GoldSrc tells clients its own.
+INSTANCE="${CS_INSTANCE:-}"
+if [[ -n "${INSTANCE}" && ! "${INSTANCE}" =~ ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$ ]]; then
+    die "Invalid CS_INSTANCE: ${INSTANCE} (lowercase letters, digits and hyphens, at most 32)"
+fi
+PORT="${CS_PORT:-27015}"
+if [[ ! "${PORT}" =~ ^[0-9]{1,5}$ ]] || [[ "$((10#${PORT}))" -lt 1024 || "$((10#${PORT}))" -gt 65535 ]]; then
+    die "Invalid CS_PORT: ${PORT} (expected 1024 to 65535)"
+fi
+PORT="$((10#${PORT}))"
+NAME="scoutzknivez"
+CONFIG_DIR="${HOME}/.config/cs-server"
+LOGS="${HOME}/Library/Logs/cs-server"
+LABEL="com.kevintcoughlin.cs-server"
+if [[ -n "${INSTANCE}" ]]; then
+    NAME="cs-server-${INSTANCE}"
+    CONFIG_DIR="${HOME}/.config/cs-server-${INSTANCE}"
+    LOGS="${HOME}/Library/Logs/cs-server-${INSTANCE}"
+    LABEL="com.kevintcoughlin.cs-server-${INSTANCE}"
+fi
+STATE_DIR="${CONFIG_DIR}/state"
+FRIDAY_LABEL="${LABEL}.friday"
 
 ensure_runtime() {
     command -v container >/dev/null 2>&1 || die "Apple 'container' not found (brew install container)"
@@ -161,16 +191,34 @@ cmd_serve() {
     if [[ -f "${CONFIG_DIR}/env" ]]; then
         args+=(--env-file "${CONFIG_DIR}/env")
     fi
+    # After --env-file, so a PORT= line in there cannot publish one port and
+    # announce another.
+    args+=(-e "PORT=${PORT}")
 
     log "starting ${NAME} on :${PORT} (${MEMORY}, ${CPUS} CPUs, i386 via qemu)"
     exec container run "${args[@]}" "${IMAGE}"
 }
 
+# render_plist [label]
+# The server and Friday templates are the two files under ops/launchd/. A
+# named instance writes a plist whose label is not the template's filename.
+# __LABEL__ __LOGS__ __PORT__ __INSTANCE__ and __NAME__ are filled from this
+# process, and launchd passes CS_INSTANCE and CS_PORT back in on `serve`.
 render_plist() {
     local label="${1:-${LABEL}}"
+    local template="com.kevintcoughlin.cs-server.plist"
+    if [[ "${label}" == *.friday ]]; then
+        template="com.kevintcoughlin.cs-server.friday.plist"
+    fi
     mkdir -p "${LA_DIR}" "${LOGS}"
-    sed -e "s#__REPO__#${REPO}#g" -e "s#__HOME__#${HOME}#g" \
-        "${REPO}/ops/launchd/${label}.plist" > "${LA_DIR}/${label}.plist"
+    sed -e "s#__REPO__#${REPO}#g" \
+        -e "s#__HOME__#${HOME}#g" \
+        -e "s#__LABEL__#${label}#g" \
+        -e "s#__LOGS__#${LOGS}#g" \
+        -e "s#__PORT__#${PORT}#g" \
+        -e "s#__INSTANCE__#${INSTANCE}#g" \
+        -e "s#__NAME__#${NAME}#g" \
+        "${REPO}/ops/launchd/${template}" > "${LA_DIR}/${label}.plist"
     plutil -lint "${LA_DIR}/${label}.plist" >/dev/null
 }
 
@@ -186,6 +234,20 @@ graceful_stop() {
         log "stopping ${NAME} (in-game countdown, up to 50s)"
         container stop -t 50 "${NAME}" >/dev/null 2>&1 || true
     fi
+}
+
+# Another launchd agent is still installed. Checked after this server's own
+# plists are gone. The default label has no hyphen after cs-server; a named
+# instance's label does (com.kevintcoughlin.cs-server-<name>).
+shared_in_use() {
+    local f
+    if [[ -f "${LA_DIR}/com.kevintcoughlin.cs-server.plist" || -f "${LA_DIR}/com.kevintcoughlin.cs-server.friday.plist" ]]; then
+        return 0
+    fi
+    for f in "${LA_DIR}/com.kevintcoughlin.cs-server-"*.plist; do
+        [[ -e "${f}" ]] && return 0
+    done
+    return 1
 }
 
 cmd_install() {
@@ -219,6 +281,7 @@ cmd_status() {
     if is_running; then echo running; else echo "not running"; fi
     printf 'image:      '
     if image_exists; then echo "${IMAGE}"; else echo "missing"; fi
+    printf 'server:     %s\n' "${NAME}"
     local ip
     ip=$(ipconfig getifaddr en0 2>/dev/null || true)
     echo "connect:    ${ip:-<mac-ip>}:${PORT}"
@@ -233,7 +296,7 @@ cmd_rcon() {
 
 cmd_mode() {
     [[ "$#" -eq 1 ]] || die "usage: cs-server mode <nipper|scoutz|auto>"
-    "${REPO}/scripts/mode.sh" container "$1"
+    CS_CONTAINER_NAME="${NAME}" "${REPO}/scripts/mode.sh" container "$1"
 }
 
 cmd_friday() {
@@ -256,10 +319,17 @@ cmd_uninstall() {
     graceful_stop
     launchctl bootout "${GUI}/${LABEL}" 2>/dev/null || true
     launchctl bootout "${GUI}/${FRIDAY_LABEL}" 2>/dev/null || true
-    rm -f "${LA_DIR}/${LABEL}.plist" "${LA_DIR}/${FRIDAY_LABEL}.plist" "${HOME}/.local/bin/cs-server"
+    rm -f "${LA_DIR}/${LABEL}.plist" "${LA_DIR}/${FRIDAY_LABEL}.plist"
     container rm -f "${NAME}" >/dev/null 2>&1 || true
-    container image delete "${IMAGE}" >/dev/null 2>&1 || true
-    log "uninstalled (config and saved state kept in ${CONFIG_DIR})"
+    # The image and the cs-server command are shared. A single-server
+    # uninstall still removes them; with another server installed they stay.
+    if shared_in_use; then
+        log "uninstalled ${NAME} (config and saved state kept in ${CONFIG_DIR}; shared image and cs-server command kept)"
+    else
+        rm -f "${HOME}/.local/bin/cs-server"
+        container image delete "${IMAGE}" >/dev/null 2>&1 || true
+        log "uninstalled (config and saved state kept in ${CONFIG_DIR})"
+    fi
 }
 
 cmd="${1:-}"
@@ -293,7 +363,7 @@ case "${cmd}" in
     friday) cmd_friday "$@" ;;
     uninstall) cmd_uninstall ;;
     *)
-        sed -n '5,34p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '5,47p' "$0" | sed 's/^# \{0,1\}//'
         exit 2
         ;;
 esac
