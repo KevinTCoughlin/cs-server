@@ -3,8 +3,8 @@
 # SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
 #
 # VPS hardening helpers: A2S human counts, the idle reboot decision, the
-# off-site upload command, and the sshd drop-in that has to beat a later
-# provider file. No server is installed.
+# off-site upload command, the sshd drop-in that has to beat a later
+# provider file, and the fail2ban jail files. No server is installed.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -362,6 +362,131 @@ assert_eq "a bad prune value runs nothing" "" "$(cat "${WORK}/rclone.calls")"
 offsite_case "" CS_OFFSITE_REMOTE="${WORK}/remote"
 [[ "${status}" -eq 0 ]] || fail "local remote: ${output}"
 assert_contains "local remote is the destination" "$(cat "${WORK}/rclone.calls")" "copy ${WORK}/backups ${WORK}/remote"
+
+# --- fail2ban ---------------------------------------------------------------
+
+bans=$(cat "${ROOT}/ops/fail2ban/50-bantime.conf")
+assert_contains "ban length is 1h" "${bans}" "bantime = 1h"
+assert_contains "ban window is 10m" "${bans}" "findtime = 10m"
+assert_contains "bans grow" "${bans}" "bantime.increment = true"
+assert_contains "bans stop at a week" "${bans}" "bantime.maxtime = 1w"
+assert_not_contains "ban policy is not an sshd jail" "${bans}" "[sshd]"
+assert_not_contains "ban policy does not set the ban action" "${bans}" "banaction"
+assert_not_contains "ban policy does not set maxretry" "${bans}" "maxretry"
+
+jail_tpl=$(cat "${ROOT}/ops/fail2ban/cs-server.local")
+assert_contains "sshd jail template" "${jail_tpl}" "[sshd]"
+assert_eq "one sshd section in the template" "1" \
+    "$(count_lines "${ROOT}/ops/fail2ban/cs-server.local" "[sshd]")"
+assert_contains "systemd backend" "${jail_tpl}" "backend = systemd"
+assert_contains "journal match is ssh.service" "${jail_tpl}" \
+    "journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd"
+assert_not_contains "journal match is not the sshd unit name" "${jail_tpl}" "sshd.service"
+assert_contains "maxretry 5" "${jail_tpl}" "maxretry = 5"
+assert_contains "nftables ban action" "${jail_tpl}" "banaction = nftables"
+assert_contains "nftables all-ports action" "${jail_tpl}" "banaction_allports = nftables[type=allports]"
+assert_contains "port placeholder" "${jail_tpl}" "port = __SSH_PORT__"
+if grep -Eq '^[[:space:]]*(bantime|findtime)' "${ROOT}/ops/fail2ban/cs-server.local"; then
+    fail "sshd jail repeats the ban-length policy"
+fi
+sshd_defs=$(grep -l '\[sshd\]' "${ROOT}/ops/fail2ban/"* || true)
+assert_eq "only the sshd jail file defines [sshd]" \
+    "${ROOT}/ops/fail2ban/cs-server.local" "${sshd_defs}"
+
+boot=$(cat "${ROOT}/ops/bootstrap-vps.sh")
+assert_contains "bootstrap installs the ban policy" "${boot}" "fail2ban/50-bantime.conf"
+assert_contains "bootstrap installs the sshd jail template" "${boot}" "fail2ban/cs-server.local"
+assert_contains "bootstrap reloads fail2ban only after a change" "${boot}" \
+    "systemctl reload fail2ban.service || systemctl restart fail2ban.service"
+assert_not_contains "bootstrap does not define its own sshd jail" "${boot}" "[sshd]"
+
+jail_dir="${WORK}/jail.d"
+mkdir -p "${jail_dir}"
+printf '[DEFAULT]\nbackend = systemd\n' > "${jail_dir}/defaults-debian.conf"
+printf '[sshd]\nenabled = true\nbantime = 1h\n' > "${jail_dir}/cs-server.local"
+printf '[DEFAULT]\nbantime = 10m\n' > "${jail_dir}/50-bantime.conf"
+printf '[recidive]\nenabled = false\n' > "${jail_dir}/hand-added.local"
+distro_jail=$(cat "${jail_dir}/defaults-debian.conf")
+hand_jail=$(cat "${jail_dir}/hand-added.local")
+
+write_jails() {
+    local port="$1"
+    set +e
+    jail_output=$(CS_BOOTSTRAP_CALL=install_fail2ban_jails \
+        CS_FAIL2BAN_DIR="${jail_dir}" \
+        CS_SSH_PORT="${port}" \
+        bash "${ROOT}/ops/bootstrap-vps.sh" 2>&1)
+    jail_status=$?
+    set -e
+}
+
+write_jails 2222
+[[ "${jail_status}" -eq 0 ]] || fail "write jails: ${jail_output}"
+assert_eq "first write changes the files" "changed" "${jail_output}"
+assert_eq "distro jail file is untouched" "${distro_jail}" "$(cat "${jail_dir}/defaults-debian.conf")"
+assert_eq "an admin jail file is untouched" "${hand_jail}" "$(cat "${jail_dir}/hand-added.local")"
+assert_eq "ban policy is the managed file" \
+    "$(cat "${ROOT}/ops/fail2ban/50-bantime.conf")" "$(cat "${jail_dir}/50-bantime.conf")"
+rendered=$(cat "${jail_dir}/cs-server.local")
+assert_contains "port is the host ssh port" "${rendered}" "port = 2222"
+assert_not_contains "placeholder is filled in" "${rendered}" "__SSH_PORT__"
+assert_contains "installed jail uses nftables" "${rendered}" "banaction = nftables"
+assert_contains "installed jail matches ssh.service" "${rendered}" \
+    "journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd"
+assert_contains "installed jail allows 5 tries" "${rendered}" "maxretry = 5"
+if grep -Eq '^[[:space:]]*(bantime|findtime)' "${jail_dir}/cs-server.local"; then
+    fail "installed sshd jail repeats the ban length"
+fi
+names=$(cd "${jail_dir}" && printf '%s\n' * | sort)
+assert_eq "no extra jail file" \
+    "$(printf '%s\n' 50-bantime.conf cs-server.local defaults-debian.conf hand-added.local | sort)" \
+    "${names}"
+sshd_n=0
+for jail_file in "${jail_dir}/"*; do
+    if grep -q '\[sshd\]' "${jail_file}"; then
+        sshd_n=$((sshd_n + 1))
+    fi
+done
+assert_eq "one sshd jail after install" "1" "${sshd_n}"
+
+write_jails 2222
+[[ "${jail_status}" -eq 0 ]] || fail "second write: ${jail_output}"
+assert_eq "second write is a no-op" "unchanged" "${jail_output}"
+assert_eq "second write keeps the ban policy" \
+    "$(cat "${ROOT}/ops/fail2ban/50-bantime.conf")" "$(cat "${jail_dir}/50-bantime.conf")"
+assert_eq "second write keeps the sshd jail" "${rendered}" "$(cat "${jail_dir}/cs-server.local")"
+
+write_jails 22
+[[ "${jail_status}" -eq 0 ]] || fail "port change: ${jail_output}"
+assert_eq "a new ssh port rewrites the jail" "changed" "${jail_output}"
+assert_contains "port follows the new ssh port" "$(cat "${jail_dir}/cs-server.local")" "port = 22"
+assert_not_contains "old port is gone" "$(cat "${jail_dir}/cs-server.local")" "port = 2222"
+assert_eq "a port change leaves the ban policy" \
+    "$(cat "${ROOT}/ops/fail2ban/50-bantime.conf")" "$(cat "${jail_dir}/50-bantime.conf")"
+assert_eq "a port change leaves the distro file" "${distro_jail}" "$(cat "${jail_dir}/defaults-debian.conf")"
+
+jail_output=$(CS_BOOTSTRAP_CALL=install_fail2ban_jails \
+    CS_FAIL2BAN_DIR=/etc/fail2ban/jail.d \
+    bash "${ROOT}/ops/bootstrap-vps.sh" 2>&1) && jail_status=0 || jail_status=$?
+[[ "${jail_status}" -ne 0 ]] || fail "hook accepted /etc: ${jail_output}"
+assert_contains "hook refuses /etc" "${jail_output}" "must not be under /etc"
+
+jail_output=$(CS_BOOTSTRAP_CALL=install_fail2ban_jails \
+    bash "${ROOT}/ops/bootstrap-vps.sh" 2>&1) && jail_status=0 || jail_status=$?
+[[ "${jail_status}" -ne 0 ]] || fail "hook ran without a directory: ${jail_output}"
+assert_contains "hook requires the directory" "${jail_output}" "only for tests"
+
+jail_output=$(CS_BOOTSTRAP_CALL=install_fail2ban_jails \
+    CS_FAIL2BAN_DIR="jail.d" \
+    bash "${ROOT}/ops/bootstrap-vps.sh" 2>&1) && jail_status=0 || jail_status=$?
+[[ "${jail_status}" -ne 0 ]] || fail "hook accepted a relative directory: ${jail_output}"
+assert_contains "hook requires an absolute directory" "${jail_output}" "absolute path"
+
+jail_output=$(CS_BOOTSTRAP_CALL=nope \
+    CS_FAIL2BAN_DIR="${jail_dir}" \
+    bash "${ROOT}/ops/bootstrap-vps.sh" 2>&1) && jail_status=0 || jail_status=$?
+[[ "${jail_status}" -ne 0 ]] || fail "hook accepted an unknown call: ${jail_output}"
+assert_contains "hook rejects an unknown call" "${jail_output}" "only for tests"
 
 # --- sshd first match -------------------------------------------------------
 

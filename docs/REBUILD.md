@@ -16,7 +16,8 @@ curl -fsSL https://raw.githubusercontent.com/KevinTCoughlin/cs-server/main/ops/b
 ```
 
 That creates the deploy user (`cs` unless `--user` says otherwise), installs
-Podman on Debian 13, fail2ban's sshd jail, unattended-upgrades that do not
+Podman on Debian 13, fail2ban's sshd jail (1h bans that grow to a week,
+nftables, the systemd journal), unattended-upgrades that do not
 reboot on their own, sysctl (`vm.swappiness=10` and the hardening file),
 journald limits, an sshd OOM score of -900, the `cs` admin helper and the
 login banner, the player-aware reboot timer, the nftables rules, and then
@@ -25,6 +26,15 @@ the image just pulled, with `LOG_RETENTION_DAYS=30` and
 `--oom-score-adj=500`. Daily state backups, a monthly restore test, and the
 on-box rollout timer (`cs-server-update`, `CHANNEL=main`) are installed.
 `CS_DOD=1` adds Day of Defeat on `27016/udp`.
+
+The sshd jail matches the live host. `jail.d/50-bantime.conf` is the ban
+length: 1h, a 10 minute find time, and a ban that doubles for each repeat
+offence up to one week. `jail.d/cs-server.local` turns the jail on
+(`maxretry` 5, the systemd journal for `ssh.service`, nftables). It does not
+set the ban length again, so the two files cannot disagree. A later run
+rewrites those two files and reloads fail2ban only when one of them changed.
+It does not add another jail file, and it leaves the distro's
+`defaults-debian.conf` alone.
 
 After a second terminal can log in with a key:
 
@@ -92,7 +102,6 @@ both go back.
 | `authorized_keys` | Only the key passed to `--ssh-key` is installed. Extra keys, including a rollout key, are copied by hand. |
 | SSH host keys | Do not restore the old keys onto a new machine. Generate new ones (`--regenerate-host-keys` on a template image). |
 | Off-site credentials | The four `OFFSITE_*` values. The script and the drop-in ship; the secret does not. |
-| fail2ban incremental bans | Not part of this repository. The bootstrap enables the sshd jail only. |
 
 ## Movement maps from the host
 

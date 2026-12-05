@@ -94,6 +94,7 @@ assert_contains "debian 13 installs curl before downloads" "${output}" "install 
 assert_not_contains "debian 13 is not Docker" "${output}" "docker.io"
 assert_contains "debian 13 leaves sshd" "${output}" "authentication unchanged"
 assert_contains "debian 13 does not reboot from unattended-upgrades" "${output}" "no automatic reboot"
+assert_contains "debian 13 grows ssh bans" "${output}" "fail2ban sshd jail (1h bans, growing to 1w, nftables)"
 assert_contains "debian 13 installs the idle reboot timer" "${output}" "cs-reboot-if-idle.timer"
 assert_contains "debian 13 installs the admin helper" "${output}" "Admin helper: /usr/local/bin/cs"
 assert_contains "debian 13 schedules the restore test" "${output}" "Restore test: monthly"

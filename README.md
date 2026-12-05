@@ -97,6 +97,18 @@ sudo bash ops/bootstrap-vps.sh --regenerate-host-keys --no-install
 
 `--no-install` keeps the game server from being restarted. The command backs `/etc/ssh/ssh_host_*` up under `/root/cs-server-hostkeys-<timestamp>/`, generates new keys, removes a DSA key if one appears, prints the new fingerprints, and reloads sshd. It does not restart sshd. **Clients will see a changed fingerprint** and refuse to connect until they forget the old key (`ssh-keygen -R <host>`). Running the flag again changes the fingerprint again. If `sshd -t` or the reload fails, the previous keys are put back.
 
+### SSH bans (fail2ban)
+
+The bootstrap writes two files under `/etc/fail2ban/jail.d/` and enables fail2ban. A second run rewrites a file only when its text differs, and reloads fail2ban only then, so bans that are already in place stay. Other files in that directory, including the distro's `defaults-debian.conf` and anything added by hand, are left alone.
+
+`50-bantime.conf` is the ban length for every jail: `bantime` 1h, `findtime` 10m, `bantime.increment` on, `bantime.maxtime` 1w. A repeat ban doubles (1h, 2h, 4h, and so on) and stops growing at one week.
+
+`cs-server.local` is read after every `.conf` file, so it wins over a distro default that still names iptables. It sets `banaction = nftables` and `banaction_allports = nftables[type=allports]`, and enables the sshd jail: `maxretry` 5, `backend = systemd`, and `journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd`. The port is this host's SSH port. The file does not set `bantime`, so it does not override `50-bantime.conf`.
+
+Debian and Ubuntu call the service `ssh.service`. A match on the other unit name would see no log lines.
+
+To remove it: `sudo rm /etc/fail2ban/jail.d/50-bantime.conf /etc/fail2ban/jail.d/cs-server.local && sudo systemctl reload fail2ban`.
+
 ### Kernel sysctl
 
 The bootstrap writes `/etc/sysctl.d/61-cs-hardening.conf` and loads it (`sysctl -p`). A second run writes the same file. It turns off ICMP redirects and source routing, sets `kernel.yama.ptrace_scope = 1`, and sets `net.core.bpf_jit_harden = 2`. It does not set `accept_ra=0` (that can break IPv6 if the provider enables it later), `log_martians`, or `sysrq`.
@@ -203,6 +215,7 @@ Each step keeps the previous files or is a unit you can disable.
 | sshd drop-in | Copy `sshd_config` and `sshd_config.d/` from `/root/cs-server-ssh-<timestamp>/` back to `/etc/ssh/`, then `sudo sshd -t && sudo systemctl reload ssh`. Confirm a second session before closing the one you have. |
 | Host keys | `sudo cp -a /root/cs-server-hostkeys-<timestamp>/ssh_host_* /etc/ssh/ && sudo sshd -t && sudo systemctl reload ssh`. Clients that accepted the new fingerprint must forget it again. |
 | sysctl | `sudo rm /etc/sysctl.d/61-cs-hardening.conf && sudo sysctl --system` |
+| fail2ban | `sudo rm /etc/fail2ban/jail.d/50-bantime.conf /etc/fail2ban/jail.d/cs-server.local && sudo systemctl reload fail2ban` |
 | Idle reboot | `sudo systemctl disable --now cs-reboot-if-idle.timer`. Remove `52unattended-upgrades-local` if unattended-upgrades should reboot by itself. |
 | Digest pin | Re-run `install.sh` with `CS_PIN_DIGEST=0` or with `CS_SERVER_IMAGE=...@sha256:<previous>`. |
 | Off-site hook | Delete `~cs/.config/systemd/user/cs-server-backup.service.d/offsite.conf` and `systemctl --user daemon-reload`. The credentials file is the only copy of the keys. |
