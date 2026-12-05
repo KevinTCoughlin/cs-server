@@ -42,7 +42,8 @@
 #      Podman or Docker from the distro, after reading the Podman version
 #      when Podman is already installed
 #   5. Enable unattended-upgrades (Automatic-Reboot false) and fail2ban's
-#      sshd jail. Install /etc/sysctl.d/61-cs-hardening.conf. Install
+#      sshd jail: systemd journal, nftables, maxretry 5, bans of 1h that
+#      double up to 1w. Install /etc/sysctl.d/61-cs-hardening.conf. Install
 #      cs-reboot-if-idle, which reboots for a pending kernel update only when
 #      no human is on a game port and no SSH session is open.
 #   6. Install the query-flood nftables unit and reload it, so a second run
@@ -76,7 +77,9 @@
 # which rootless Podman needs.
 #
 # Tests point CS_OS_RELEASE at a fake os-release file and CS_DEPLOY_HOME at a
-# home directory that is not the real account.
+# home directory that is not the real account. CS_BOOTSTRAP_CALL names
+# install_fail2ban_jails and CS_FAIL2BAN_DIR is a scratch directory (not under
+# /etc): the script writes the jail files there and exits.
 set -euo pipefail
 
 RAW_BASE="https://raw.githubusercontent.com/KevinTCoughlin/cs-server/main"
@@ -637,7 +640,7 @@ print_plan() {
     info "Packages: ${PACKAGES[*]}"
     info "Downloads: install ca-certificates and curl before anything is fetched"
     info "SSH: authentication unchanged (run --harden-ssh after a key login works; root key login stays unless --nopasswd-sudo)"
-    info "Hardening: unattended-upgrades (no automatic reboot), fail2ban sshd jail, sysctl 60-cs-server.conf and 61-cs-hardening.conf"
+    info "Hardening: unattended-upgrades (no automatic reboot), fail2ban sshd jail (1h bans, growing to 1w, nftables), sysctl 60-cs-server.conf and 61-cs-hardening.conf"
     info "Idle reboot: cs-reboot-if-idle.timer, 04:05 to 07:45 America/Los_Angeles every 20 min, only when a reboot is pending, no human is playing, and no SSH session is open"
     info "Journal: persistent, 200M, kept 1 month"
     info "OOM: sshd -900, game containers 500"
@@ -1380,19 +1383,58 @@ install_offsite() {
     info "Off-site backups: disabled until ${env_file} exists (mode 600)"
 }
 
+# Two jail files, matching the live VPS.
+# 50-bantime.conf is the shared ban length (the file that was added by hand).
+# Rewriting that same path on a later run does not leave a second copy.
+# cs-server.local is the sshd jail and the nftables action. It is .local, so
+# fail2ban reads it after jail.d/*.conf and it wins over the distro action.
+# It does not set bantime: 50-bantime.conf is the only place, and a jail-level
+# bantime would hide that file. Other files in the directory
+# (defaults-debian.conf, anything an admin added) are not removed.
+# fail2ban is reloaded only when a file we own changed, so a second run does
+# not disturb bans that are already in place.
+install_fail2ban_jails() {
+    local dir="$1" src="" rendered="" changed=0
+    [[ -n "${dir}" && "${dir}" != "/" ]] || error "fail2ban jail directory is empty"
+    valid_port SSH_PORT "${SSH_PORT}" 1
+    src=$(ops_file fail2ban/50-bantime.conf)
+    rendered=$(mktemp)
+    awk -v port="${SSH_PORT}" '
+        $0 == "port = __SSH_PORT__" { print "port = " port; next }
+        { print }
+    ' "$(ops_file fail2ban/cs-server.local)" > "${rendered}"
+    if grep -q '__SSH_PORT__' "${rendered}"; then
+        rm -f "${rendered}"
+        error "fail2ban sshd jail still has the port placeholder"
+    fi
+    if [[ ! -f "${dir}/50-bantime.conf" ]] || ! cmp -s "${src}" "${dir}/50-bantime.conf"; then
+        install -Dm644 "${src}" "${dir}/50-bantime.conf"
+        changed=1
+    fi
+    if [[ ! -f "${dir}/cs-server.local" ]] || ! cmp -s "${rendered}" "${dir}/cs-server.local"; then
+        install -Dm644 "${rendered}" "${dir}/cs-server.local"
+        changed=1
+    fi
+    rm -f "${rendered}"
+    if [[ "${changed}" == "1" ]]; then
+        printf 'changed\n'
+    else
+        printf 'unchanged\n'
+    fi
+}
+
 configure_fail2ban() {
-    mkdir -p /etc/fail2ban/jail.d
-    cat > /etc/fail2ban/jail.d/cs-server.local <<EOF
-[sshd]
-enabled = true
-backend = systemd
-port = ${SSH_PORT}
-maxretry = 5
-bantime = 1h
-EOF
+    local changed=""
+    changed=$(install_fail2ban_jails /etc/fail2ban/jail.d)
     systemctl enable --now fail2ban.service
-    systemctl reload fail2ban.service || systemctl restart fail2ban.service
-    ok "fail2ban sshd jail is on"
+    case "${changed}" in
+        changed)
+            systemctl reload fail2ban.service || systemctl restart fail2ban.service
+            ;;
+        unchanged) ;;
+        *) error "fail2ban jail install returned '${changed}'" ;;
+    esac
+    ok "fail2ban sshd jail is on (bans grow from 1h to 1w)"
 }
 
 # Download a sibling under ops/ when this script was piped in. A checkout
@@ -1723,6 +1765,27 @@ run_installer() {
     install_restore_test
     install_update
 }
+
+# Tests write the jail files into a scratch directory and stop. A normal run
+# never sets CS_BOOTSTRAP_CALL. Both variables are required, and the directory
+# must not be under /etc, so a leaked variable cannot skip the rest of a
+# real bootstrap or write over the live jails.
+if [[ -n "${CS_BOOTSTRAP_CALL:-}" ]]; then
+    if [[ "${CS_BOOTSTRAP_CALL}" != "install_fail2ban_jails" || -z "${CS_FAIL2BAN_DIR:-}" ]]; then
+        error "CS_BOOTSTRAP_CALL is only for tests (install_fail2ban_jails with CS_FAIL2BAN_DIR)"
+    fi
+    case "${CS_FAIL2BAN_DIR}" in
+        /etc | /etc/*) error "CS_FAIL2BAN_DIR must not be under /etc" ;;
+        /*) ;;
+        *) error "CS_FAIL2BAN_DIR must be an absolute path" ;;
+    esac
+    if [[ -n "${CS_SSH_PORT:-}" ]]; then
+        valid_port CS_SSH_PORT "${CS_SSH_PORT}" 1
+        SSH_PORT="${CS_SSH_PORT}"
+    fi
+    install_fail2ban_jails "${CS_FAIL2BAN_DIR}"
+    exit 0
+fi
 
 parse_args "$@"
 validate
