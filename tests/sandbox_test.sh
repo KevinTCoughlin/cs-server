@@ -61,8 +61,22 @@ rendered_text=$(cat "${rendered}")
 assert_contains "rendered uid" "${rendered_text}" "define cs_uid = 1000"
 assert_not_contains "rendered file has no placeholder" "${rendered_text}" "@CS_UID@"
 assert_not_contains "rendered file has no host placeholder" "${rendered_text}" "@HOST_IP@"
+# nft -c still opens a netlink socket. A bare run on a GitHub runner fails with
+# "Operation not permitted"; the firewall tests use a private network namespace.
 if command -v nft >/dev/null 2>&1; then
-    nft -c -f "${rendered}" || fail "rendered egress rules failed nft -c"
+    nft_err=""
+    nft_ok=1
+    if command -v unshare >/dev/null 2>&1 && nft_err=$(unshare -rn nft -c -f "${rendered}" 2>&1); then
+        nft_ok=0
+    elif sudo -n true 2>/dev/null && nft_err=$(sudo -n unshare -n nft -c -f "${rendered}" 2>&1); then
+        nft_ok=0
+    elif nft_err=$(nft -c -f "${rendered}" 2>&1); then
+        nft_ok=0
+    elif [[ "${nft_err}" == *"Operation not permitted"* || "${nft_err}" == *"unshare:"* ]]; then
+        printf 'nft -c skipped: %s\n' "${nft_err}"
+        nft_ok=0
+    fi
+    [[ "${nft_ok}" -eq 0 ]] || fail "rendered egress rules failed nft -c: ${nft_err}"
 fi
 
 # --- apply-sandbox.sh against a throwaway root ------------------------------
