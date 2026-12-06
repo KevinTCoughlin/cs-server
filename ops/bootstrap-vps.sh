@@ -80,6 +80,10 @@
 #      server: instance "test" on 27017/udp from the image CI publishes for
 #      main, named "ScoutzKnivez [TEST]". The image rollout keeps it on main
 #      and the stable server on releases (channel= in update.units)
+#      --sandbox (CS_SANDBOX=1) runs ops/sandbox/apply-sandbox.sh after the
+#      firewall and audit steps: Quadlet drop-ins, an egress filter for the
+#      game user, and audit exec alerts. A second run that finds the same
+#      files does not restart a server. A server with players is not restarted
 #   9. Install a systemd user timer that restarts each game server at 05:00
 #      America/Los_Angeles, and every 20 minutes until 08:00, when A2S_INFO
 #      reports no human players (CS_RESTART=1 unless CS_RESTART=0).
@@ -101,7 +105,8 @@
 # test hook and the script exits after it: install_fail2ban_jails
 # (CS_FAIL2BAN_DIR, not under /etc), check_allow_users, resolve_allow_users,
 # render_ssh_pass2, install_perms (CS_PERMS_ROOT), render_audit_rules
-# (CS_AUDIT_ROOT), retire_same_file. A leaked hook variable cannot write
+# (CS_AUDIT_ROOT), retire_same_file, install_test_units_line
+# (CS_UPDATE_UNITS_FILE under CS_DEPLOY_HOME). A leaked hook variable cannot write
 # under /etc or /root.
 set -euo pipefail
 
@@ -146,6 +151,9 @@ TEST_SERVER="${CS_TEST:-0}"
 TEST_PORT="${CS_TEST_PORT:-27017}"
 TEST_IMAGE="${CS_TEST_IMAGE:-ghcr.io/kevintcoughlin/cs-server:main}"
 TEST_HOSTNAME="${CS_TEST_HOSTNAME:-ScoutzKnivez [TEST]}"
+# Quadlet drop-ins, egress filter and exec alerts. Off unless requested:
+# applying it is a host change, and a later bootstrap should not do it by surprise.
+CS_SANDBOX="${CS_SANDBOX:-0}"
 SSH_KEYS=()
 ENGINE=""
 ENGINE_WHY=""
@@ -191,6 +199,8 @@ Options:
   --dod               Also install Day of Defeat on 27016/udp (CS_DOD=1)
   --test-server       Also run a test server on 27017/udp from main (CS_TEST=1);
                       the stable server then follows releases
+  --sandbox           Quadlet drop-ins, egress filter and exec alerts
+                      (CS_SANDBOX=1). Does not restart a server that has players
   --harden-ssh        Password SSH off, root key login kept, plus the
                       pass-2 sshd drop-in. A timer restores sshd unless
                       --confirm-ssh runs from a new session
@@ -224,13 +234,14 @@ Environment (passed through to install.sh when set):
   CS_INSTANCE, CS_BACKUP (default 1), CS_RESTART (default 1), CS_SSH_PORT,
   CS_DOD, CS_DOD_PORT, CS_DOD_GSLT, CS_GSLT, CS_REBOOT_PORTS
   CS_TEST, CS_TEST_PORT (27017), CS_TEST_IMAGE (cs-server:main),
-  CS_TEST_HOSTNAME ("ScoutzKnivez [TEST]"), CS_TEST_GSLT (its own token)
+  CS_TEST_HOSTNAME ("ScoutzKnivez [TEST]"), CS_TEST_GSLT (its own token),
+  CS_SANDBOX (0; 1 with --sandbox)
   CS_DOD_MODE (pub or match) and CS_DOD_PASSWORD are Day of Defeat only.
   They are removed from the Counter-Strike install.
   CS_PIN_DIGEST=0 leaves the Quadlet image on a tag. The default resolves
   the pulled image's digest and writes Image=name:tag@sha256:...
   CS_REBOOT_PORTS replaces the idle-reboot port list (default: the game
-  ports this install knows, plus 27015 and 27016).
+  ports this install knows, plus 27015, 27016 and 27017).
 EOF
     return 0
 }
@@ -342,6 +353,7 @@ parse_args() {
             --restart-only) RESTART_ONLY=1; shift ;;
             --dod) DOD=1; shift ;;
             --test-server) TEST_SERVER=1; shift ;;
+            --sandbox) CS_SANDBOX=1; shift ;;
             --harden-ssh) HARDEN_SSH=1; shift ;;
             --confirm-ssh) CONFIRM_SSH=1; shift ;;
             --nopasswd-sudo) NOPASSWD_SUDO=1; shift ;;
@@ -472,6 +484,9 @@ validate() {
     valid_port CS_FASTDL_PORT "${FASTDL_PORT}" 1024
     if [[ "${TEST_SERVER}" != "0" && "${TEST_SERVER}" != "1" ]]; then
         error "Invalid CS_TEST: ${TEST_SERVER} (expected 0 or 1)"
+    fi
+    if [[ "${CS_SANDBOX}" != "0" && "${CS_SANDBOX}" != "1" ]]; then
+        error "Invalid CS_SANDBOX: ${CS_SANDBOX} (expected 0 or 1)"
     fi
     valid_port CS_TEST_PORT "${TEST_PORT}" 1024
     if [[ "${TEST_SERVER}" == "1" ]]; then
@@ -814,6 +829,11 @@ print_plan() {
         info "Daily restart: on, 05:00 America/Los_Angeles, every 20 min until 08:00, only with no human players"
     else
         info "Daily restart: off (CS_RESTART=0)"
+    fi
+    if [[ "${CS_SANDBOX}" == "1" ]]; then
+        info "Sandbox: Quadlet drop-ins, egress filter for ${DEPLOY_USER}, audit exec alerts (ops/sandbox/apply-sandbox.sh)"
+    else
+        info "Sandbox: off (pass --sandbox or CS_SANDBOX=1)"
     fi
     if mem_is_small; then
         info "Swap: add a 1 GiB swap file (this host has little RAM and little swap)"
@@ -1848,10 +1868,24 @@ install_tmpfiles() {
 # the stable line is the operator's and is not rewritten, so a host that
 # already ran on main is told how to move it to releases.
 install_test_units_line() {
-    local units="$1"
-    [[ "${TEST_SERVER}" == "1" ]] || return 0
+    local units="$1" home="" unit="" port="" from_unit=""
+    home=$(deploy_home)
+    unit="${home}/.config/containers/systemd/cs-server-test.container"
+    # --test-server adds the line before the unit exists (--no-install).
+    # A later bootstrap that did not pass the flag still adds it when the
+    # Quadlet is already on disk, so the test server is not left off the rollout.
+    if [[ "${TEST_SERVER}" != "1" && ! -f "${unit}" ]]; then
+        return 0
+    fi
     if ! grep -Eq '^[[:space:]]*cs-server-test[[:space:]]' "${units}"; then
-        printf 'cs-server-test %s channel=main\n' "${TEST_PORT}" >> "${units}"
+        port="${TEST_PORT}"
+        if [[ -f "${unit}" ]]; then
+            from_unit=$(sed -n 's/^PublishPort=\([0-9][0-9]*\):[0-9][0-9]*\/udp$/\1/p' "${unit}" | head -1)
+            if [[ "${from_unit}" =~ ^[0-9]+$ ]]; then
+                port="${from_unit}"
+            fi
+        fi
+        printf 'cs-server-test %s channel=main\n' "${port}" >> "${units}"
         ok "Image rollout: cs-server-test follows main"
     fi
     if grep -Eq '^[[:space:]]*scoutzknivez[[:space:]]' "${units}" &&
@@ -1948,9 +1982,9 @@ warn_template_host_keys() {
 
 # Ports the idle reboot asks about. An explicit CS_REBOOT_PORTS replaces the
 # list. Otherwise the game ports this install knows are included, and so are
-# 27015 and 27016: a second server on the usual extra port must block a
-# reboot even when this bootstrap did not create it. A port nobody listens
-# on is ignored by the script.
+# 27015, 27016 and 27017: a second server on the usual extra port, including
+# the test server, must block a reboot even when this bootstrap did not
+# create it. A port nobody listens on is ignored by the script.
 idle_reboot_ports() {
     local ports="" p=""
     if [[ -n "${CS_REBOOT_PORTS:-}" ]]; then
@@ -1964,7 +1998,7 @@ idle_reboot_ports() {
     if [[ "${TEST_SERVER}" == "1" ]]; then
         ports="${ports} ${TEST_PORT}"
     fi
-    for p in 27015 27016; do
+    for p in 27015 27016 27017; do
         case " ${ports} " in
             *" ${p} "*) ;;
             *) ports="${ports} ${p}" ;;
@@ -2136,6 +2170,32 @@ game_port_define() {
     else
         printf '%s\n' "${list}"
     fi
+}
+
+# Quadlet drop-ins, the game-user egress table and exec alerts. Off unless
+# --sandbox / CS_SANDBOX=1. The apply script restarts a unit only when its
+# drop-in changed and two A2S samples both report no humans.
+install_sandbox() {
+    local script="" rel=""
+    local -a rels=()
+    [[ "${CS_SANDBOX}" == "1" ]] || return 0
+    rels=(
+        sandbox/apply-sandbox.sh
+        sandbox/quadlet/50-sandbox-game.conf
+        sandbox/quadlet/50-sandbox-fastdl.conf
+        sandbox/firewall/cs-server-egress.nft
+        sandbox/firewall/cs-server-egress.service
+        sandbox/audit/55-cs-sandbox.rules
+        sandbox/audit/cs-exec-check
+        sandbox/systemd/cs-exec-check.service
+        sandbox/systemd/cs-exec-check.timer
+    )
+    for rel in "${rels[@]}"; do
+        ops_file "${rel}" >/dev/null
+    done
+    script=$(ops_file sandbox/apply-sandbox.sh)
+    info "Sandbox: applying Quadlet drop-ins, egress filter and exec alerts"
+    CS_USER="${DEPLOY_USER}" bash "${script}"
 }
 
 apply_firewall() {
@@ -2525,6 +2585,15 @@ if [[ -n "${CS_BOOTSTRAP_CALL:-}" ]]; then
             render_audit_rules "${CS_AUDIT_ROOT}"
             exit 0
             ;;
+        install_test_units_line)
+            [[ -n "${CS_DEPLOY_HOME:-}" ]] || error "install_test_units_line tests require CS_DEPLOY_HOME"
+            refuse_host_tree "$(dirname "${CS_DEPLOY_HOME}")" "CS_DEPLOY_HOME parent"
+            [[ -n "${CS_UPDATE_UNITS_FILE:-}" ]] || error "install_test_units_line tests require CS_UPDATE_UNITS_FILE"
+            [[ "${CS_UPDATE_UNITS_FILE}" == "${CS_DEPLOY_HOME}/"* ]] ||
+                error "CS_UPDATE_UNITS_FILE must be under CS_DEPLOY_HOME"
+            install_test_units_line "${CS_UPDATE_UNITS_FILE}"
+            exit 0
+            ;;
         retire_same_file)
             [[ -n "${CS_RETIRE_ROOT:-}" ]] || error "retire_same_file tests require CS_RETIRE_ROOT"
             refuse_host_tree "${CS_RETIRE_ROOT}" "CS_RETIRE_ROOT"
@@ -2625,6 +2694,7 @@ install_tmpfiles
 install_idle_reboot
 configure_fail2ban
 apply_firewall
+install_sandbox
 enable_linger_user
 enable_network_online
 run_installer

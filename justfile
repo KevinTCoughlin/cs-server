@@ -98,7 +98,7 @@ lint:
 
 # Lint shell scripts with shellcheck
 shellcheck:
-    shellcheck entrypoint.sh install.sh scripts/i386-compat.sh scripts/mode.sh scripts/fetch-maps.sh scripts/fetch-maps-host.sh scripts/overlay-host-maps.sh scripts/movement-maps.sh scripts/cleared-maps.sh scripts/install-maps.sh scripts/check-published-maps.sh scripts/fastdl.sh scripts/healthcheck.sh scripts/game-env.sh scripts/release-notes.sh scripts/build-regamedll.sh ops/cs-server ops/bootstrap-vps.sh ops/backup-state.sh ops/restart-idle.sh ops/cs ops/cs-reboot-if-idle ops/cs-server-offsite ops/cs-restore-test ops/cs-server-update ops/needrestart-reboot-flag ops/ssh-revert.sh tests/*.sh
+    shellcheck entrypoint.sh install.sh scripts/i386-compat.sh scripts/mode.sh scripts/fetch-maps.sh scripts/fetch-maps-host.sh scripts/overlay-host-maps.sh scripts/movement-maps.sh scripts/cleared-maps.sh scripts/install-maps.sh scripts/check-published-maps.sh scripts/fastdl.sh scripts/healthcheck.sh scripts/game-env.sh scripts/release-notes.sh scripts/build-regamedll.sh ops/cs-server ops/bootstrap-vps.sh ops/backup-state.sh ops/restart-idle.sh ops/cs ops/cs-reboot-if-idle ops/cs-server-offsite ops/cs-restore-test ops/cs-server-update ops/needrestart-reboot-flag ops/ssh-revert.sh ops/sandbox/apply-sandbox.sh ops/sandbox/audit/cs-exec-check tests/*.sh
 
 # Run all checks
 check: lint shellcheck test
@@ -123,6 +123,7 @@ test:
     bash tests/ops_test.sh
     bash tests/bootstrap_test.sh
     bash tests/vps_hardening_test.sh
+    bash tests/sandbox_test.sh
     bash tests/qol_test.sh
     bash tests/server_health_test.sh
     bash tests/version_check_test.sh

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+[Unit]
+Description=Egress filter for the game-server user (nftables)
+Documentation=https://github.com/KevinTCoughlin/cs-server#firewall
+Wants=network-pre.target
+Before=network-pre.target
+After=nftables.service firewalld.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/cs-server/egress.nft
+ExecReload=/usr/sbin/nft -f /etc/cs-server/egress.nft
+ExecStop=/usr/sbin/nft delete table inet cs_egress
+
+[Install]
+WantedBy=multi-user.target

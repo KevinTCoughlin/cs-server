@@ -40,7 +40,8 @@ Volume=%h/cs-maps/maps/surf_nice_fly.bsp:/hlds/cstrike/maps/surf_nice_fly.bsp:ro
 Volume=%h/cs-maps/maps/surf_colorama_beta.bsp:/hlds/cstrike/maps/surf_colorama_beta.bsp:ro,Z
 Environment=MAPS_LOCAL=/maps-local
 # maps-local: end
-Volume=cs-server-state-movement:/hlds/state
+# Writable, and not executable: a payload dropped in the state volume cannot run.
+Volume=cs-server-state-movement:/hlds/state:noexec
 Environment=MAXPLAYERS=20
 Environment=PORT=27016
 Environment=BOTS=0
@@ -61,6 +62,9 @@ HealthInterval=30s
 HealthTimeout=5s
 HealthStartPeriod=60s
 HealthRetries=3
+# Podman's default stop timeout is 10s, which SIGKILLs HLDS during the
+# entrypoint's 30s shutdown countdown. This stays under TimeoutStopSec.
+StopTimeout=45
 Notify=healthy
 
 [Service]

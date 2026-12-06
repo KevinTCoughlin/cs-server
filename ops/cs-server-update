@@ -68,6 +68,9 @@ CHANNEL=main follows :main (the image published for the main branch) and pins
 the digest. CHANNEL=release follows the latest stable GitHub release.
 A port with human players, or one that does not answer, waits for a later
 pass in the morning window (${START_HHMM}-${DEADLINE_HHMM} America/Los_Angeles).
+Each port is queried twice, a few seconds apart (CS_IDLE_SAMPLE_GAP, default
+3). Both samples have to report zero humans. A map change can report one
+human for a moment; that defers the pass instead of rolling the server.
 
 CS_UPDATE_UNITS          name, port, optional image, optional sidecar units,
                          optional channel=main|release (default: one
@@ -430,23 +433,39 @@ current_digest() {
     return 1
 }
 
+idle_sample_gap() {
+    local gap="${CS_IDLE_SAMPLE_GAP:-3}"
+    if [[ ! "${gap}" =~ ^[0-9]+$ ]]; then
+        gap=3
+    fi
+    printf '%s\n' "${gap}"
+}
+
 players_busy() {
-    local name port out humans
+    local name port out humans sample gap
     while read -r name port _image _channel _companions; do
-        if ! out=$("${PLAYERS}" 127.0.0.1 "${port}" 2>/dev/null); then
-            log "${name} port ${port}: player count unknown; not updating"
-            return 0
-        fi
-        humans=${out#humans=}
-        humans=${humans%% *}
-        if [[ ! "${humans}" =~ ^[0-9]+$ ]]; then
-            log "${name} port ${port}: player count unknown; not updating"
-            return 0
-        fi
-        if ((humans > 0)); then
-            log "${name} port ${port}: ${humans} human player(s); not updating"
-            return 0
-        fi
+        for sample in 1 2; do
+            if ! out=$("${PLAYERS}" 127.0.0.1 "${port}" 2>/dev/null); then
+                log "${name} port ${port}: player count unknown; not updating"
+                return 0
+            fi
+            humans=${out#humans=}
+            humans=${humans%% *}
+            if [[ ! "${humans}" =~ ^[0-9]+$ ]]; then
+                log "${name} port ${port}: player count unknown; not updating"
+                return 0
+            fi
+            if ((humans > 0)); then
+                log "${name} port ${port}: ${humans} human player(s); not updating"
+                return 0
+            fi
+            if [[ "${sample}" == "1" ]]; then
+                gap=$(idle_sample_gap)
+                if [[ "${gap}" != "0" ]]; then
+                    sleep "${gap}"
+                fi
+            fi
+        done
     done < <(units)
     return 1
 }

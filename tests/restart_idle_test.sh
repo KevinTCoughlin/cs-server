@@ -87,6 +87,7 @@ EOF
 chmod +x "${STUBS}/systemctl" "${STUBS}/docker"
 
 export PATH="${STUBS}:${PATH}"
+export CS_IDLE_SAMPLE_GAP=0
 export HOME="${WORK}/home"
 export CS_QUADLET_DIR="${QUAD}"
 export CS_RESTART_STATE_DIR="${STATE}"
@@ -273,6 +274,24 @@ invoke
 assert_contains "missing reply" "${output}" "scoutzknivez 127.0.0.1:27015: no A2S_INFO reply"
 assert_contains "bad counts" "${output}" "dod-server 127.0.0.1:27016: could not read player counts"
 assert_eq "query trouble does not restart" "" "$(cat "${RESTARTS}")"
+
+# A map change can report one human for a moment. Both samples have to be 0.
+reset_case
+write_quadlet scoutzknivez 27015
+write_info "${INFO}/27015" 0 0
+write_info "${INFO}/27015.2" 1 0
+touch "${UNITS}/scoutzknivez" "${ACTIVE}/scoutzknivez"
+invoke
+assert_contains "second sample with a human defers" "${output}" "1 humans"
+assert_eq "one occupied sample does not restart" "" "$(cat "${RESTARTS}")"
+reset_case
+write_quadlet scoutzknivez 27015
+write_info "${INFO}/27015" 1 0
+write_info "${INFO}/27015.2" 0 0
+touch "${UNITS}/scoutzknivez" "${ACTIVE}/scoutzknivez"
+invoke
+assert_contains "first sample with a human defers" "${output}" "1 humans"
+assert_eq "the confirming zero is not reached" "" "$(cat "${RESTARTS}")"
 
 # Quadlet port replaces the targets file. The targets port has no packet.
 reset_case

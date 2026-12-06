@@ -236,6 +236,7 @@ reboot_case() {
         WHO_FILE="${WORK}/who.txt" REBOOT_CALLS="${WORK}/calls" \
         CS_PLAYERS="${STUBS}/cs-players" \
         CS_REBOOT_REQUIRED_FILE="${WORK}/reboot-required" \
+        CS_IDLE_SAMPLE_GAP=0 \
         ${extra} \
         bash "${REBOOT}" "$@" 2>&1)
     status=$?
