@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+blank_issues_enabled: true
+contact_links:
+  - name: Ideas, polls and questions
+    url: https://github.com/KevinTCoughlin/cs-server/discussions
+    about: Talk it over first, vote on the next event, or ask how something works.
+  - name: Server site and records
+    url: https://kevintcoughlin.com/cs-server/
+    about: How to connect, the modes, and the climb and surf records.

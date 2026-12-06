@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+name: Problem in game
+description: Something went wrong while playing on one of the servers.
+title: "[In game] "
+labels: ["bug", "in-game"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Running your own copy of the server and hit a problem? Use the **Bug Report** template instead; it asks for logs and versions.
+  - type: dropdown
+    id: server
+    attributes:
+      label: Which server?
+      options:
+        - ScoutzKnivez (main, port 27015)
+        - ScoutzKnivez [TEST] (test, port 27017)
+        - Climb / surf (port 27016)
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: map
+    attributes:
+      label: Map
+      description: Type `status` in the console if you're not sure
+      placeholder: scoutzknivez
+  - type: input
+    id: when
+    attributes:
+      label: When did it happen?
+      description: Date, time and your time zone. It helps find the right log.
+      placeholder: 2026-12-06 around 21:30 Pacific
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect, and what did you see instead?
+    validations:
+      required: true
+  - type: textarea
+    id: proof
+    attributes:
+      label: Screenshot or demo (optional)
+      description: Drag a screenshot here, or link a demo (`record name` in the console)
