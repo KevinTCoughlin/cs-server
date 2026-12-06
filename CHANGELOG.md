@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-06
+
 ### Changed
 - **SSH bans grow for repeat offenders.** `ops/bootstrap-vps.sh` writes `/etc/fail2ban/jail.d/50-bantime.conf` (`bantime` 1h, `findtime` 10m, `bantime.increment`, `bantime.maxtime` 1w) and `/etc/fail2ban/jail.d/cs-server.local` (the sshd jail: `maxretry` 5, `backend` systemd, `journalmatch` `_SYSTEMD_UNIT=ssh.service + _COMM=sshd`, `banaction` nftables and `banaction_allports` for every port). The jail file does not set `bantime`, so it does not override the shared ban length. A second run rewrites those two files and reloads fail2ban only when one of them changed, and it leaves every other file in `jail.d` in place. Debian and Ubuntu log SSH as `ssh.service`
 - **Version check reports upstream updates on an issue.** The weekly Version Check workflow stays green when a pinned component is behind upstream. It opens one issue, "Upstream component updates", or updates that same issue, and closes it when every component it could check matches. A lookup that fails does not close the issue and does not fail the job. The workflow does not change a pin or publish an image
@@ -225,7 +227,8 @@ First tagged release. Images for it are on ghcr.io as `1.0.0`, `1.0` and `1` (`l
 - .env.example documenting environment variables
 - Quadlet systemd unit file shipped in-repo
 
-[Unreleased]: https://github.com/KevinTCoughlin/cs-server/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/KevinTCoughlin/cs-server/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/KevinTCoughlin/cs-server/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/KevinTCoughlin/cs-server/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/KevinTCoughlin/cs-server/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/KevinTCoughlin/cs-server/compare/v1.4.0...v1.4.1
