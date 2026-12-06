@@ -21,6 +21,10 @@
 # and skips notes that match CS_UPDATE_BREAKING_RE. Tagged releases only.
 # Each unit's image repository is pulled at that version.
 #
+# CHANNEL in update.env is the default. A channel=main or channel=release word
+# on an update.units line overrides it for that unit, so one host can keep a
+# stable server on releases and a test server on main from the same image.
+#
 #   cs-server-update              inside the morning window
 #   cs-server-update --now        ignore the window
 #   cs-server-update --dry-run    resolve and print; do not back up or restart
@@ -65,8 +69,9 @@ the digest. CHANNEL=release follows the latest stable GitHub release.
 A port with human players, or one that does not answer, waits for a later
 pass in the morning window (${START_HHMM}-${DEADLINE_HHMM} America/Los_Angeles).
 
-CS_UPDATE_UNITS          name, port, optional image, optional sidecar units
-                         (default: one scoutzknivez line)
+CS_UPDATE_UNITS          name, port, optional image, optional sidecar units,
+                         optional channel=main|release (default: one
+                         scoutzknivez line on CHANNEL)
 CS_UPDATE_CALENDAR       installed into the timer by bootstrap (OnCalendar)
 CS_MAINTENANCE_LOCK      shared flock path
 EOF
@@ -169,12 +174,14 @@ quadlet_repo() {
     printf '%s\n' "${repo}"
 }
 
-# Print unit lines: name port image companions
+# Print unit lines: name port image channel companions
 # companions are extra unit names that share the image (no port of their own).
+# channel is the line's channel=main|release word, else CHANNEL.
 units() {
-    local line name port image rest companions side repo
+    local line name port image rest companions side repo channel word
+    local -a words=()
     if [[ ! -f "${UNITS_FILE}" ]]; then
-        printf 'scoutzknivez 27015 %s\n' "${IMAGE}"
+        printf 'scoutzknivez 27015 %s %s\n' "${IMAGE}" "${CHANNEL}"
         return 0
     fi
     while IFS= read -r line || [[ -n "${line}" ]]; do
@@ -182,8 +189,26 @@ units() {
         [[ -n "${line//[[:space:]]/}" ]] || continue
         read -r name port image rest <<<"${line}"
         [[ -n "${name}" && -n "${port}" ]] || continue
-        valid_unit_name "${name}" || { log "error: bad unit name in ${UNITS_FILE}: ${name}"; exit 1; }
-        [[ "${port}" =~ ^[0-9]+$ ]] || { log "error: bad port in ${UNITS_FILE}: ${line}"; exit 1; }
+        # channel= may stand in the image column too: "name port channel=main".
+        channel="${CHANNEL}"
+        if [[ "${image}" == channel=* ]]; then
+            rest="${image}${rest:+ ${rest}}"
+            image=""
+        fi
+        words=()
+        companions=""
+        if [[ -n "${rest}" ]]; then
+            read -r -a words <<<"${rest}"
+        fi
+        for word in ${words[@]+"${words[@]}"}; do
+            case "${word}" in
+                channel=main | channel=release) channel="${word#channel=}" ;;
+                channel=*) log "error: bad channel in ${UNITS_FILE}: ${line}" >&2; exit 1 ;;
+                *) companions="${companions:+${companions} }${word}" ;;
+            esac
+        done
+        valid_unit_name "${name}" || { log "error: bad unit name in ${UNITS_FILE}: ${name}" >&2; exit 1; }
+        [[ "${port}" =~ ^[0-9]+$ ]] || { log "error: bad port in ${UNITS_FILE}: ${line}" >&2; exit 1; }
         if [[ -n "${image}" ]]; then
             image=$(image_repo "${image}")
         elif repo=$(quadlet_repo "${QUADLET_DIR}/${name}.container"); then
@@ -191,7 +216,6 @@ units() {
         else
             image="${IMAGE}"
         fi
-        companions="${rest}"
         # The movement sidecar is named cs-fastdl-<suffix> next to
         # cs-server-<suffix>. It is not a game port, so it is not its own line.
         if [[ "${name}" == cs-server-* ]]; then
@@ -200,7 +224,7 @@ units() {
                 companions="${companions:+${companions} }${side}"
             fi
         fi
-        printf '%s %s %s %s\n' "${name}" "${port}" "${image}" "${companions}"
+        printf '%s %s %s %s %s\n' "${name}" "${port}" "${image}" "${channel}" "${companions}"
     done < "${UNITS_FILE}"
 }
 
@@ -408,7 +432,7 @@ current_digest() {
 
 players_busy() {
     local name port out humans
-    while read -r name port _image _companions; do
+    while read -r name port _image _channel _companions; do
         if ! out=$("${PLAYERS}" 127.0.0.1 "${port}" 2>/dev/null); then
             log "${name} port ${port}: player count unknown; not updating"
             return 0
@@ -483,7 +507,7 @@ rollback_names() {
     for name in "$@"; do
         systemctl --user restart "${name}" || log "error: restart of rolled-back ${name} failed"
     done
-    while read -r name port _image companions; do
+    while read -r name port _image _channel companions; do
         want=1
         for c in "$@"; do
             if [[ "${c}" == "${name}" || " ${companions} " == *" ${c} "* ]]; then
@@ -499,17 +523,18 @@ rollback_names() {
     done < <(units)
 }
 
-# Rewrite, restart, and health-check every unit that uses this image.
-# Sidecars have no port: a failed game-port check restores the whole group.
+# Rewrite, restart, and health-check every unit that uses this image on this
+# channel. Sidecars have no port: a failed game-port check restores the whole
+# group.
 apply_image() {
-    local image="$1" target="$2" digest="$3"
-    local name port img companions file old new member cur
+    local image="$1" channel="$2" target="$3" digest="$4"
+    local name port img ch companions file old new member cur
     local -a rows=() changed=() primaries=() ports=() members=()
     local failed=0
     mapfile -t rows < <(units)
     for name in "${rows[@]}"; do
-        read -r name port img companions <<< "${name}"
-        [[ "${img}" == "${image}" ]] || continue
+        read -r name port img ch companions <<< "${name}"
+        [[ "${img}" == "${image}" && "${ch}" == "${channel}" ]] || continue
         members=()
         while IFS= read -r member; do
             members+=("${member}")
@@ -549,7 +574,7 @@ apply_image() {
         return 0
     fi
     if ((${#changed[@]} == 0)); then
-        log "${image}: nothing to change"
+        log "${image} (${channel}): nothing to change"
         return 0
     fi
     systemctl --user daemon-reload
@@ -583,9 +608,9 @@ give_up() {
 }
 
 main() {
-    local rc=0 any=0 hard=0 failed=0
-    local name="" port="" image=""
-    local -a images=()
+    local rc=0 any=0 hard=0 failed=0 release_rc=0
+    local name="" port="" image="" channel="" key=""
+    local -a keys=()
     local -A seen=() plan_target=() plan_digest=()
     case "${CHANNEL}" in
         main | release) ;;
@@ -596,44 +621,56 @@ main() {
         exit 0
     fi
     mkdir -p "${STATE_DIR}"
-    if [[ "${CHANNEL}" == "release" ]]; then
-        load_release || rc=$?
-        if [[ "${rc}" -eq 3 ]]; then
-            exit 0
-        fi
-        if [[ "${rc}" -ne 0 ]]; then
-            give_up
-        fi
-    fi
-    while read -r name port image _companions; do
+    # units runs in process substitutions below, where its exit is lost.
+    # Read the file once here so a bad line stops the run.
+    units > /dev/null || exit 1
+    # One plan per image and channel: a stable unit on releases and a test
+    # unit on main can share a repository.
+    while read -r name port image channel _companions; do
         [[ -n "${name}" ]] || continue
         if [[ "${image}" == localhost/* ]]; then
             log "${name}: local image ${image} is not rolled (publish it to GHCR first)"
             continue
         fi
-        if [[ -z "${seen[${image}]:-}" ]]; then
-            seen["${image}"]=1
-            images+=("${image}")
+        key="${image} ${channel}"
+        if [[ -z "${seen[${key}]:-}" ]]; then
+            seen["${key}"]=1
+            keys+=("${key}")
         fi
     done < <(units)
-    if ((${#images[@]} == 0)); then
+    if ((${#keys[@]} == 0)); then
         log "no registry image to roll"
         exit 0
     fi
-    for image in "${images[@]}"; do
+    for key in "${keys[@]}"; do
+        if [[ "${key##* }" == "release" ]]; then
+            load_release || release_rc=$?
+            break
+        fi
+    done
+    for key in "${keys[@]}"; do
         rc=0
-        if [[ "${CHANNEL}" == "main" ]]; then
+        image="${key% *}"
+        channel="${key##* }"
+        if [[ "${channel}" == "main" ]]; then
             resolve_main "${image}" || rc=$?
+        elif [[ "${release_rc}" -eq 3 ]]; then
+            # The release needs a human; its units wait, main units still roll.
+            continue
+        elif [[ "${release_rc}" -ne 0 ]]; then
+            hard=1
+            log "could not read the latest release; leaving ${image} (release)"
+            continue
         else
             resolve_release "${image}" || rc=$?
         fi
         if [[ "${rc}" -eq 0 ]]; then
-            plan_target["${image}"]="${TARGET_REF}"
-            plan_digest["${image}"]="${DIGEST}"
+            plan_target["${key}"]="${TARGET_REF}"
+            plan_digest["${key}"]="${DIGEST}"
             any=1
         elif [[ "${rc}" -ne 3 ]]; then
             hard=1
-            log "could not resolve ${image}; leaving its units"
+            log "could not resolve ${image} (${channel}); leaving its units"
         fi
     done
     if [[ "${any}" -eq 0 ]]; then
@@ -655,9 +692,9 @@ main() {
         exit 0
     fi
     if [[ "${DRY}" == "1" ]]; then
-        for image in "${images[@]}"; do
-            [[ -n "${plan_digest[${image}]:-}" ]] || continue
-            apply_image "${image}" "${plan_target[${image}]}" "${plan_digest[${image}]}"
+        for key in "${keys[@]}"; do
+            [[ -n "${plan_digest[${key}]:-}" ]] || continue
+            apply_image "${key% *}" "${key##* }" "${plan_target[${key}]}" "${plan_digest[${key}]}"
         done
         exit 0
     fi
@@ -671,9 +708,9 @@ main() {
         log "error: backup failed; the image was not changed"
         exit 1
     fi
-    for image in "${images[@]}"; do
-        [[ -n "${plan_digest[${image}]:-}" ]] || continue
-        apply_image "${image}" "${plan_target[${image}]}" "${plan_digest[${image}]}" || failed=1
+    for key in "${keys[@]}"; do
+        [[ -n "${plan_digest[${key}]:-}" ]] || continue
+        apply_image "${key% *}" "${key##* }" "${plan_target[${key}]}" "${plan_digest[${key}]}" || failed=1
     done
     exit "${failed}"
 }

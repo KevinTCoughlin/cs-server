@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+name: Gameplay idea
+description: A plugin, mode, event or rule change for the servers. No code needed.
+title: "[Idea] "
+labels: ["idea"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas are tried on the **test server** (port 27017) before the main server. For a quick question or a vote, use [Discussions](https://github.com/KevinTCoughlin/cs-server/discussions) instead.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of idea?
+      options:
+        - A plugin (AMX Mod X)
+        - A game mode
+        - An event or schedule (like Nipper Friday)
+        - A rule or setting (gravity, round time, bots...)
+        - The website or records page
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What should happen in game?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it would be better
+      description: What problem does it fix, or what would it add for players?
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Link (optional)
+      description: A plugin page, a video, or a server that already does this
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Helping out
+      options:
+        - label: I can help test it on the test server
+        - label: I can help build it

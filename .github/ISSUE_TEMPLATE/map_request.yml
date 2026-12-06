@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+name: Map request
+description: Suggest a map for the rotation. It is tried on the test server first.
+title: "[Map] "
+labels: ["map-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting a map. New maps go on the **test server** (`ScoutzKnivez [TEST]`, port 27017) first. If players like them there, they move to the main server with the next release.
+  - type: input
+    id: map
+    attributes:
+      label: Map name
+      description: The file name without .bsp
+      placeholder: scoutzknivez_winter
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Where to get it
+      description: A GameBanana page or another download link
+      placeholder: https://gamebanana.com/mods/...
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Which rotation?
+      options:
+        - ScoutzKnivez (scouts and knives, low gravity)
+        - Nipper Friday (knives only)
+        - Vanilla / Dust 2 Friday
+        - Climb (KZ)
+        - Surf
+        - Match (5v5)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why this map?
+      description: What makes it fun? How many players does it suit?
+    validations:
+      required: true
+  - type: dropdown
+    id: license
+    attributes:
+      label: Can the server share it?
+      description: The server only sends maps to players (FastDL) when the author allows it. Look for a license or a note on the download page.
+      options:
+        - "Yes: the page allows sharing or has an open license"
+        - "No: it only allows personal use"
+        - I don't know
+    validations:
+      required: true

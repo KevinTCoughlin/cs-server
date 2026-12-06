@@ -41,6 +41,8 @@
 #                      digits, hyphens). Gets its own service, config
 #                      directory and state volume; needs CS_PORT
 #   CS_PORT            UDP port (default 27015). Each instance needs its own
+#   CS_HOSTNAME        server name for a newly seeded server.cfg (the browser
+#                      list name); an existing server.cfg is never changed
 #   CS_MODE            Counter-Strike game mode at startup: scoutz (default),
 #                      knife, vanilla, match, climb, surf or auto
 #                      (movement is accepted as another name for auto)
@@ -158,6 +160,15 @@ if [[ ! "${PORT}" =~ ^[0-9]{1,5}$ ]] || [[ "$((10#${PORT}))" -lt 1024 || "$((10#
     exit 1
 fi
 PORT="$((10#${PORT}))"
+# Only applied when this run seeds server.cfg. Quotes, semicolons and
+# backslashes would end the cvar or start another command.
+HOSTNAME_CFG="${CS_HOSTNAME:-}"
+# "]" first and "-" last keep them literal inside the bracket expression.
+HOSTNAME_RE='^[][A-Za-z0-9 ()|#!.,:@&+_-]{1,63}$'
+if [[ -n "${HOSTNAME_CFG}" && ! "${HOSTNAME_CFG}" =~ ${HOSTNAME_RE} ]]; then
+    printf '[error] Invalid CS_HOSTNAME: %s (1 to 63 letters, digits, spaces and []()|#!.,:@&+_-)\n' "${HOSTNAME_CFG}" >&2
+    exit 1
+fi
 # set_names: the service, config directory and state volume of INSTANCE.
 set_names() {
     SERVICE_NAME="scoutzknivez"
@@ -398,6 +409,7 @@ Environment:
   SERVER_IP=<ipv4>         Address to bind and report (+ip)
   CS_INSTANCE=<name>       An additional server: own service, config, state
   CS_PORT=<port>           UDP port (default 27015); one per instance
+  CS_HOSTNAME=<name>       Server name, written only when server.cfg is new
   CS_GAME=<game>           Another game: czero, dod, tfc, valve, gearbox, dmc, ricochet
   CS_DOD_MODE=<mode>       Day of Defeat: pub (default) or match (6v6, 12 slots)
   CS_DOD_PASSWORD=<pass>   Day of Defeat sv_password (optional)
@@ -718,6 +730,23 @@ elif [[ "${GAME}" != "cstrike" ]]; then
     CONFIG_DIRS=()
 fi
 
+# Replace the hostname line of a server.cfg this run just created, or add one.
+set_hostname() {
+    local file="$1" name="$2" tmp
+    tmp=$(mktemp "${file}.XXXXXX") || error "Unable to create a temporary file"
+    if ! awk -v name="${name}" '
+        BEGIN { done = 0 }
+        /^[[:space:]]*hostname[[:space:]]/ && !done { printf "hostname \"%s\"\n", name; done = 1; next }
+        { print }
+        END { if (!done) printf "hostname \"%s\"\n", name }
+    ' "${file}" > "${tmp}"; then
+        rm -f "${tmp}"
+        error "Unable to set the hostname in ${file}"
+    fi
+    mv -f "${tmp}" "${file}"
+    ok "Server name set to \"${name}\""
+}
+
 # Seed missing config files from the image itself, so the defaults always
 # match the image version. Existing files are never overwritten.
 seed_config() {
@@ -746,6 +775,9 @@ seed_config() {
         fi
         cp "${f}" "${CONFIG_DIR}/${rel}"
         ok "Default ${rel} created"
+        if [[ "${rel}" == "server.cfg" && -n "${HOSTNAME_CFG}" ]]; then
+            set_hostname "${CONFIG_DIR}/server.cfg" "${HOSTNAME_CFG}"
+        fi
     done
     rm -rf "${tmp}"
 

@@ -386,6 +386,54 @@ output=$(env -i PATH="/var/empty" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 CS_
     "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --dry-run 2>&1) && status=0 || status=$?
 expect_die "bad CS_DOD" "Invalid CS_DOD"
 
+# --- Test server beside the stable one ------------------------------------
+boot_env() {
+    output=$(env -i PATH="/var/empty" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 "$@" \
+        "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --dry-run 2>&1) && status=0 || status=$?
+}
+boot_env CS_TEST=1 CS_SERVER_VERSION=1.4.2
+expect_ok "CS_TEST=1 dry-run"
+assert_contains "test server firewall port" "${output}" "test 27017/udp"
+assert_contains "test server plan names its unit" "${output}" "unit cs-server-test"
+mapfile -t install_cmds < <(grep -F 'runuser -u' <<< "${output}")
+assert_eq "stable and test each get a command" "2" "${#install_cmds[@]}"
+assert_not_contains "stable install is not the test instance" "${install_cmds[0]}" "CS_INSTANCE=test"
+assert_contains "stable install keeps its release" "${install_cmds[0]}" "CS_SERVER_VERSION=1.4.2"
+assert_contains "test install is instance test" "${install_cmds[1]}" "CS_INSTANCE=test"
+assert_contains "test install listens on 27017" "${install_cmds[1]}" "CS_PORT=27017"
+assert_contains "test install runs the main image" "${install_cmds[1]}" \
+    "CS_SERVER_IMAGE=ghcr.io/kevintcoughlin/cs-server:main"
+assert_contains "test install names the server" "${install_cmds[1]}" 'CS_HOSTNAME=ScoutzKnivez\ \[TEST\]'
+assert_not_contains "test install does not take the stable version" "${install_cmds[1]}" "CS_SERVER_VERSION="
+
+output=$(env -i PATH="/var/empty" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 \
+    "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --test-server --dod --dry-run 2>&1) && status=0 || status=$?
+expect_ok "--test-server with --dod"
+mapfile -t install_cmds < <(grep -F 'runuser -u' <<< "${output}")
+assert_eq "three install commands with DoD and a test server" "3" "${#install_cmds[@]}"
+assert_contains "--test-server is CS_TEST=1" "${install_cmds[2]}" "CS_INSTANCE=test"
+assert_contains "all three game ports are open" "${output}" "game 27015/udp, dod 27016/udp, test 27017/udp"
+
+boot_env CS_TEST=1 CS_TEST_GSLT=0123456789abcdef0123456789ABCDEF CS_GSLT=fedcba9876543210fedcba9876543210
+expect_ok "test server with its own token"
+mapfile -t install_cmds < <(grep -F 'runuser -u' <<< "${output}")
+assert_contains "stable keeps its token" "${install_cmds[0]}" "CS_GSLT=fedcba9876543210fedcba9876543210"
+assert_contains "test server gets its own token" "${install_cmds[1]}" "CS_GSLT=0123456789abcdef0123456789ABCDEF"
+
+boot_env CS_TEST=1 CS_TEST_PORT=27016
+expect_die "test port on the movement port" "Test server port 27016 is taken"
+boot_env CS_TEST=1 CS_TEST_PORT=27015
+expect_die "test port on the stable port" "Test server port 27015 is taken"
+boot_env CS_TEST=1 'CS_TEST_HOSTNAME=x"; quit'
+expect_die "test server name with quotes" "Invalid CS_TEST_HOSTNAME"
+boot_env CS_TEST=1 'CS_TEST_IMAGE=ghcr.io/x/y:main; rm'
+expect_die "test image with a shell word" "Invalid CS_TEST_IMAGE"
+boot_env CS_TEST=yes
+expect_die "bad CS_TEST" "Invalid CS_TEST"
+boot_env
+expect_ok "no test server by default"
+assert_not_contains "no test port by default" "${output}" "27017"
+
 output=$(env -i PATH="/var/empty" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 CS_DOD=1 CS_PORT=27016 \
     "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --dry-run 2>&1) && status=0 || status=$?
 expect_die "dod port clashes with CS" "same as CS_PORT"
