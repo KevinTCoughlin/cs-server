@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+- **HLDS sandbox for a VPS.** `ops/sandbox/` and `ops/bootstrap-vps.sh --sandbox` (`CS_SANDBOX=1`) install Quadlet drop-ins (`/tmp` and `/dev/shm` noexec, `ReadOnlyTmpfs=false`, `PidsLimit=128`), an nftables egress table for the game user, and audit alerts for unexpected execs in the containers. The rules file keeps `@CS_UID@`, `@HOST_IP@`, `@RESOLVERS@` and `@GITHUB_GIT_V4@` until apply time. Bootstrap still rewrites `50-cs-hardening.rules`; the new rules are `55-cs-sandbox.rules`. A second apply that finds the same files does not restart a server, does not reload nftables, and does not arm the 5-minute auto-revert. A server with players is not restarted. The flag is off unless you pass it
+
+### Fixed
+- **Podman SIGKILLs the shutdown countdown.** Game Quadlets set `StopTimeout=45`, under the existing `TimeoutStopSec=50`. Podman's default of 10 seconds killed HLDS while the entrypoint was still counting down
+- **The state volume can no longer run a payload.** Quadlet templates mount it `Volume=...:/hlds/state:noexec`. An existing unit keeps its old line until `install.sh` rewrites it
+- **Idle checks confirm an empty server twice.** `cs-server-restart`, `cs-reboot-if-idle` and `cs-server-update` query A2S twice, a few seconds apart, and continue only when both samples report zero humans. A map change can report one human for a moment; that defers the pass. The idle-reboot port list also includes `27017`, which is ignored when nothing is listening
+- **An already-installed test server joins the rollout.** A later bootstrap adds `cs-server-test <port> channel=main` to an existing `update.units` when `cs-server-test.container` is on disk, not only when this run passes `--test-server`. The stable line is still not rewritten
+
 ## [1.6.0] - 2026-12-06
 
 ### Changed

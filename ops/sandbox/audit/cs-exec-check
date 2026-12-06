@@ -1,0 +1,59 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+# cs-server ops/sandbox: keep "exec whose parent is hlds_linux" audit rules
+# pointed at the current HLDS pids, and log a warning to the journal for any
+# new exec event under the sandbox keys. hlds_linux never starts programs in
+# normal operation, so anything here deserves a look. No external alerting.
+set -u
+STATE=${CS_EXEC_CHECK_STATE:-/var/lib/cs-exec-check}
+mkdir -p "${STATE}"
+chmod 700 "${STATE}"
+KEY_PPID=cs_hlds_exec
+KEY_FAIL=cs_container_exec_fail
+
+join_pids() {
+    local p out=""
+    for p in "$@"; do
+        out+="${p} "
+    done
+    printf '%s' "${out}"
+}
+
+# 1) Rules for the current hlds_linux pids.
+want_pids=()
+have_pids=()
+while IFS= read -r p; do
+    [[ -n "${p}" ]] && want_pids+=("${p}")
+done < <(pgrep -x hlds_linux | sort -n || true)
+while IFS= read -r p; do
+    [[ -n "${p}" ]] && have_pids+=("${p}")
+done < <(auditctl -l 2>/dev/null | grep "key=${KEY_PPID}" | grep -o 'ppid=[0-9]*' | cut -d= -f2 | sort -nu || true)
+want=$(join_pids "${want_pids[@]+"${want_pids[@]}"}")
+have=$(join_pids "${have_pids[@]+"${have_pids[@]}"}")
+if [[ "${want}" != "${have}" ]]; then
+    for p in ${have_pids[@]+"${have_pids[@]}"}; do
+        for a in b32 b64; do
+            auditctl -d always,exit -F arch="${a}" -S execve,execveat -F ppid="${p}" -k "${KEY_PPID}" >/dev/null 2>&1 || true
+        done
+    done
+    for p in ${want_pids[@]+"${want_pids[@]}"}; do
+        for a in b32 b64; do
+            auditctl -a always,exit -F arch="${a}" -S execve,execveat -F ppid="${p}" -k "${KEY_PPID}" >/dev/null 2>&1 \
+                || logger -p daemon.err -t cs-exec-check "could not add audit rule for hlds pid ${p}"
+        done
+    done
+fi
+
+# 2) Report new events since the last run.
+now=$(date +%s)
+last=$(cat "${STATE}/last" 2>/dev/null || echo $((now - 120)))
+start=$(LC_ALL=C date -d "@${last}" '+%m/%d/%y %H:%M:%S')
+for key in "${KEY_PPID}" "${KEY_FAIL}"; do
+    out=$(LC_ALL=C ausearch --input-logs -k "${key}" --start "${start}" -i 2>/dev/null | grep '^type=SYSCALL' | grep -E 'syscall=(execve|execveat) ' || true)
+    [[ -z "${out}" ]] && continue
+    n=$(printf '%s\n' "${out}" | wc -l)
+    sample=$(printf '%s\n' "${out}" | head -3 | grep -o -E '(comm|exe|exit|ppid)=[^ ]+' | tr '\n' ' ')
+    logger -p auth.warning -t cs-exec-alert "WARNING: ${n} unexpected exec event(s) in a game container (audit key ${key}): ${sample} -- check: ausearch -k ${key} -i"
+done
+echo "${now}" > "${STATE}/last"

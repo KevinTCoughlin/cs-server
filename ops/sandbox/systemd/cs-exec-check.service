@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+[Unit]
+Description=Audit exec alerts for the game containers (cs-server sandbox)
+After=auditd.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cs-exec-check
+Nice=10

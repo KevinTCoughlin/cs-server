@@ -100,11 +100,11 @@ if [[ "${PLAYER_MODE:-ok}" == "busy" ]]; then
     printf 'humans=2 players=2 bots=0 map=de_dust2\n'
     exit 0
 fi
-if [[ "${PLAYER_MODE:-ok}" == "down" && "${n}" -ge 3 ]]; then
+if [[ "${PLAYER_MODE:-ok}" == "down" && "${n}" -ge 5 ]]; then
     printf 'unknown\n' >&2
     exit 2
 fi
-if [[ -n "${HEALTH_FAIL_PORT:-}" && "${port}" == "${HEALTH_FAIL_PORT}" && "${pn}" -ge 3 ]]; then
+if [[ -n "${HEALTH_FAIL_PORT:-}" && "${port}" == "${HEALTH_FAIL_PORT}" && "${pn}" -ge 5 ]]; then
     printf 'unknown\n' >&2
     exit 2
 fi
@@ -158,7 +158,7 @@ run_update() {
         CS_UPDATE_ENV="${WORK}/no-env" CS_UPDATE_UNITS="${WORK}/units" \
         CS_UPDATE_TOKEN_FILE="${WORK}/no-token" \
         CS_PLAYERS="${STUBS}/cs-players" CS_MAINTENANCE_LOCK="${LOCK}" \
-        CS_UPDATE_HEALTH_TRIES=1 CS_UPDATE_HEALTH_SLEEP=0 \
+        CS_UPDATE_HEALTH_TRIES=1 CS_UPDATE_HEALTH_SLEEP=0 CS_IDLE_SAMPLE_GAP=0 \
         CHANNEL="${CHANNEL:-main}" \
         bash "${ROOT}/ops/cs-server-update" "${extra[@]}" 2>&1)
     status=$?

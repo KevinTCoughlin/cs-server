@@ -8,7 +8,10 @@
 # 05:00 America/Los_Angeles and every 20 minutes through 08:00. Each game
 # server is queried with A2S_INFO on its own port. Human players are the
 # Source reply's players byte minus its bots byte. A server is restarted
-# only when that number is 0. A query that fails, including a server started
+# only when two samples a few seconds apart (CS_IDLE_SAMPLE_GAP, default 3)
+# both report 0. A map change can report one human for a moment; that sample
+# defers the pass, and the next one restarts if both are then 0. A query that
+# fails, including a server started
 # with NOMASTER=1 (A2S_INFO stays silent), is left running. A server is
 # restarted at most once per Los Angeles day; later passes skip it.
 #
@@ -23,8 +26,9 @@
 #   cs-server-restart --parse FILE
 #
 # Tests inject CS_RESTART_NOW (HHMM), CS_RESTART_DAY, CS_RESTART_INFO_DIR
-# (a directory of captured A2S payloads named by port), CS_QUADLET_DIR,
-# CS_RESTART_TARGETS, CS_RESTART_STATE_DIR and CS_RESTART_FORCE=1.
+# (a directory of captured A2S payloads named by port; <port>.2 is the second
+# sample when it exists), CS_QUADLET_DIR, CS_RESTART_TARGETS,
+# CS_RESTART_STATE_DIR, CS_IDLE_SAMPLE_GAP and CS_RESTART_FORCE=1.
 set -euo pipefail
 LC_ALL=C
 
@@ -227,10 +231,21 @@ do_exchange() {
     exec 3>&- || true
 }
 
+idle_sample_gap() {
+    local gap="${CS_IDLE_SAMPLE_GAP:-3}"
+    if [[ ! "${gap}" =~ ^[0-9]+$ ]]; then
+        gap=3
+    fi
+    printf '%s\n' "${gap}"
+}
+
 fetch_info() {
-    local host="$1" port="$2" dest="$3" src
+    local host="$1" port="$2" dest="$3" which="${4:-1}" src
     if [[ -n "${CS_RESTART_INFO_DIR:-}" ]]; then
         src="${CS_RESTART_INFO_DIR}/${port}"
+        if [[ "${which}" == "2" && -s "${src}.2" ]]; then
+            src="${src}.2"
+        fi
         [[ -s "${src}" ]] || return 1
         cp "${src}" "${dest}"
         return 0
@@ -420,6 +435,7 @@ defer_word() {
 
 run_checks() {
     local now day line name port host pkt parsed players bots humans rc failed=0
+    local empty=1 sample="" gap=""
     local -a rows=()
     now=$(clock_hhmm)
     day=$(clock_day)
@@ -447,25 +463,40 @@ run_checks() {
             log "${name}: already restarted on ${day}; skipping"
             continue
         fi
-        pkt=$(mktemp)
-        if ! fetch_info "${host}" "${port}" "${pkt}"; then
-            log "${name} ${host}:${port}: no A2S_INFO reply within $(query_timeout)s; $(defer_word)"
+        empty=1
+        for sample in 1 2; do
+            pkt=$(mktemp)
+            if ! fetch_info "${host}" "${port}" "${pkt}" "${sample}"; then
+                log "${name} ${host}:${port}: no A2S_INFO reply within $(query_timeout)s; $(defer_word)"
+                rm -f "${pkt}"
+                empty=0
+                break
+            fi
+            parsed=$(parse_a2s_info "${pkt}" 2>/dev/null) || parsed=""
             rm -f "${pkt}"
-            continue
-        fi
-        parsed=$(parse_a2s_info "${pkt}" 2>/dev/null) || parsed=""
-        rm -f "${pkt}"
-        case "${parsed}" in
-            info\ [0-9]*\ [0-9]*\ [0-9]*)
-                read -r _ players bots humans <<<"${parsed}"
-                ;;
-            *)
-                log "${name} ${host}:${port}: could not read player counts; $(defer_word)"
-                continue
-                ;;
-        esac
-        if ((humans > 0)); then
-            log "${name} ${host}:${port}: ${humans} humans (${players} players, ${bots} bots); $(defer_word)"
+            case "${parsed}" in
+                info\ [0-9]*\ [0-9]*\ [0-9]*)
+                    read -r _ players bots humans <<<"${parsed}"
+                    ;;
+                *)
+                    log "${name} ${host}:${port}: could not read player counts; $(defer_word)"
+                    empty=0
+                    break
+                    ;;
+            esac
+            if ((humans > 0)); then
+                log "${name} ${host}:${port}: ${humans} humans (${players} players, ${bots} bots); $(defer_word)"
+                empty=0
+                break
+            fi
+            if [[ "${sample}" == "1" ]]; then
+                gap=$(idle_sample_gap)
+                if [[ "${gap}" != "0" ]]; then
+                    sleep "${gap}"
+                fi
+            fi
+        done
+        if [[ "${empty}" != "1" ]]; then
             continue
         fi
         rc=0

@@ -7,9 +7,12 @@
 #   cs-reboot-if-idle             reboot if needed and idle
 #   cs-reboot-if-idle --dry-run   print the decision, never reboot
 #
-# Game ports are checked with cs-players (A2S_INFO). A port nobody listens on is
-# ignored. A port that listens but does not answer counts as "unknown" and
-# blocks the reboot. CS_REBOOT_PORTS overrides the default "27015 27016".
+# Game ports are checked with cs-players (A2S_INFO), twice a few seconds apart
+# (CS_IDLE_SAMPLE_GAP, default 3). Both samples have to report zero humans. A
+# map change can report one human for a moment; that blocks this pass. A port
+# nobody listens on is ignored. A port that listens but does not answer counts
+# as "unknown" and blocks the reboot. CS_REBOOT_PORTS overrides the default
+# "27015 27016".
 # CS_PLAYERS and CS_REBOOT_REQUIRED_FILE override the helper and stamp paths
 # (tests). CS_REBOOT_ASSUME_REQUIRED=1 skips the stamp check.
 set -euo pipefail
@@ -46,20 +49,36 @@ if [[ ! -e "${REQUIRED_FILE}" && "${CS_REBOOT_ASSUME_REQUIRED:-0}" != "1" ]]; th
     exit 0
 fi
 # Ports are a whitespace-separated list of integers (CS_REBOOT_PORTS).
+idle_sample_gap() {
+    local gap="${CS_IDLE_SAMPLE_GAP:-3}"
+    if [[ ! "${gap}" =~ ^[0-9]+$ ]]; then
+        gap=3
+    fi
+    printf '%s\n' "${gap}"
+}
+
 # shellcheck disable=SC2086
 for port in ${PORTS}; do
     if ! ss -uHln "sport = :${port}" | grep -q .; then
         continue
     fi
-    if ! out=$(${PLAYERS} 127.0.0.1 "${port}" 2>&1); then
-        say "port ${port}: player count unknown (${out}); not rebooting"
-        exit 0
-    fi
-    humans=${out#humans=}; humans=${humans%% *}
-    if ((humans > 0)); then
-        say "port ${port}: ${humans} human player(s); not rebooting"
-        exit 0
-    fi
+    for sample in 1 2; do
+        if ! out=$(${PLAYERS} 127.0.0.1 "${port}" 2>&1); then
+            say "port ${port}: player count unknown (${out}); not rebooting"
+            exit 0
+        fi
+        humans=${out#humans=}; humans=${humans%% *}
+        if ((humans > 0)); then
+            say "port ${port}: ${humans} human player(s); not rebooting"
+            exit 0
+        fi
+        if [[ "${sample}" == "1" ]]; then
+            gap=$(idle_sample_gap)
+            if [[ "${gap}" != "0" ]]; then
+                sleep "${gap}"
+            fi
+        fi
+    done
 done
 if [[ -n "$(who)" ]]; then
     say "interactive session(s) logged in; not rebooting"

@@ -156,10 +156,10 @@ Unattended upgrades install kernel and library updates and do not reboot (`/etc/
 A reboot happens only when all of these are true:
 
 - `/var/run/reboot-required` exists (a package asked for a reboot, or the needrestart hook saw a stale kernel, PID 1, user manager, or dbus)
-- every game port in `CS_REBOOT_PORTS` is either not listening, or answers A2S_INFO (`/usr/local/sbin/cs-players`) with zero human players
+- every game port in `CS_REBOOT_PORTS` is either not listening, or answers A2S_INFO (`/usr/local/sbin/cs-players`) with zero human players on two samples a few seconds apart
 - `who` shows no interactive session
 
-A port that is listening but does not answer counts as unknown and blocks the reboot, including a server started with `NOMASTER=1`. The default list is the ports this bootstrap knows, plus `27015` and `27016`, so a second server on the usual extra port blocks a reboot even when this script did not create it. Set `CS_REBOOT_PORTS` to replace that list (`/etc/cs-server/reboot.env`). A dry run prints the decision and does not reboot:
+A port that is listening but does not answer counts as unknown and blocks the reboot, including a server started with `NOMASTER=1`. One sample that reports a human during a map change also blocks that pass. The default list is the ports this bootstrap knows, plus `27015`, `27016` and `27017`, so a second server on the usual extra port (including the test server) blocks a reboot even when this script did not create it. A port nobody is listening on is ignored. Set `CS_REBOOT_PORTS` to replace that list (`/etc/cs-server/reboot.env`). A dry run prints the decision and does not reboot:
 
 ```bash
 sudo /usr/local/sbin/cs-reboot-if-idle --dry-run
@@ -190,7 +190,7 @@ Roll forward by running the installer again, or let the on-box timer do it. Roll
 
 `CHANNEL=release` follows the latest stable GitHub release (not a draft or a prerelease, and not `main`). Release notes that match `BREAKING`, `manual step`, or `migration required` (`CS_UPDATE_BREAKING_RE`) are left for a person. With a mode-0600 `~cs/.config/cs-server/github.token`, that skip opens or comments on a GitHub issue. Without the token, the decision is only in the journal.
 
-Either channel waits until `cs-players` reports no humans on every port in `~cs/.config/cs-server/update.units`. A port that does not answer also waits. The timer retries until 07:55 and then leaves the server until the next morning. Before a restart it runs `cs-server-backup.service`. If a game port does not answer A2S after the restart, the previous `Image=` lines for that image (the game unit and its sidecars) are restored, those units are restarted, and the service exits non-zero.
+Either channel waits until `cs-players` reports no humans on every port in `~cs/.config/cs-server/update.units`, twice a few seconds apart. One sample that reports a human during a map change waits. A port that does not answer also waits. The timer retries until 07:55 and then leaves the server until the next morning. Before a restart it runs `cs-server-backup.service`. If a game port does not answer A2S after the restart, the previous `Image=` lines for that image (the game unit and its sidecars) are restored, those units are restarted, and the service exits non-zero.
 
 `cs-server-restart`, `cs-reboot-if-idle`, and `cs-server-update` share `/run/lock/cs-server-maintenance.lock`. One of them runs at a time.
 
@@ -240,9 +240,20 @@ curl -fsSL https://raw.githubusercontent.com/KevinTCoughlin/cs-server/main/ops/b
 
 It opens its port in the firewall, is in the daily idle restart and the idle reboot's port list, and is backed up like the stable server. The name is written only into the `server.cfg` it seeds (`CS_HOSTNAME` in `install.sh`), so a later rename in that file is kept. Steam lists a server only with its own token: `CS_TEST_GSLT` (one token per server). Without one, players join with `connect <host>:27017`.
 
-On a host that already has `update.units`, the bootstrap adds the `cs-server-test ... channel=main` line and leaves the stable line alone. It warns until that line says `channel=release`.
+On a host that already has `update.units`, the bootstrap adds the `cs-server-test ... channel=main` line when this run passes `--test-server`, and also when `cs-server-test.container` is already installed. It leaves the stable line alone. It warns until that line says `channel=release`.
 
 The path for a change: a pull request merges to `main`, CI publishes `:main`, the test server rolls onto it the next morning, players try it, and a release tag takes it to the stable server.
+
+### Sandbox
+
+`--sandbox` (`CS_SANDBOX=1`) on the bootstrap applies [`ops/sandbox/`](ops/sandbox/README.md) after the firewall and audit steps: Quadlet drop-ins (`noexec` tmpfs, read-only extra tmpfs, a pid limit), an nftables egress table for the game user, and audit alerts for unexpected execs in the containers. The flag is off unless you pass it.
+
+```bash
+sudo bash ops/bootstrap-vps.sh --sandbox
+sudo bash ops/sandbox/apply-sandbox.sh --dry-run
+```
+
+A second run that finds the same files does not restart a server, does not reload the egress table, and does not arm the 5-minute auto-revert. A server with players is not restarted. `StopTimeout=45` and `Volume=...:/hlds/state:noexec` are in the Quadlet templates. An existing unit keeps its old lines until `install.sh` rewrites it.
 
 ### Off-site backups
 
@@ -285,6 +296,7 @@ Each step keeps the previous files or is a unit you can disable.
 | module blacklist | `sudo rm /etc/modprobe.d/cs-server.conf` |
 | needrestart | `sudo rm /etc/needrestart/conf.d/50-list-only.conf /etc/apt/apt.conf.d/99zz-reboot-flag /usr/local/sbin/needrestart-reboot-flag` |
 | audit rules | `sudo rm /etc/audit/rules.d/50-cs-hardening.rules && sudo augenrules --load` |
+| sandbox | See [ops/sandbox/README.md](ops/sandbox/README.md). `nft delete table inet cs_egress` removes only the game user's egress filter. |
 | fail2ban | `sudo rm /etc/fail2ban/jail.d/50-bantime.conf /etc/fail2ban/jail.d/cs-server.local && sudo systemctl reload fail2ban` |
 | Idle reboot | `sudo systemctl disable --now cs-reboot-if-idle.timer`. Remove `52unattended-upgrades-local` if unattended-upgrades should reboot by itself. |
 | Digest pin | Re-run `install.sh` with `CS_PIN_DIGEST=0` or with `CS_SERVER_IMAGE=...@sha256:<previous>`. |

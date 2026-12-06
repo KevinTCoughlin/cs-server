@@ -1,0 +1,9 @@
+## cs-server ops/sandbox: exec alerts for the game containers. Rollback: delete, then augenrules --load
+## Container processes run as host uid CS_CONTAINER_UID (subuid base + 10001 - 1).
+## A failed exec there is rare (the image only execs on start and in health
+## checks, which succeed) and is what a payload dropped in a noexec tmpfs hits.
+## This file is separate from 50-cs-hardening.rules, which bootstrap rewrites.
+-a always,exit -F arch=b64 -S execve,execveat -F uid=@CS_CONTAINER_UID@ -F success=0 -k cs_container_exec_fail
+-a always,exit -F arch=b32 -S execve,execveat -F uid=@CS_CONTAINER_UID@ -F success=0 -k cs_container_exec_fail
+## Any exec whose parent is hlds_linux is added at run time by cs-exec-check
+## (-F ppid=<pid> -k cs_hlds_exec), since the pid changes on every restart.

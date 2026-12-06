@@ -1180,7 +1180,8 @@ After=network-online.target
 Image=${IMAGE}${auto_update}
 ContainerName=${SERVICE_NAME}
 ${network}${metrics_publish}
-${volumes}${maps_block}Volume=${STATE_VOLUME}:/hlds/state
+${volumes}${maps_block}# Writable, and not executable: a payload dropped in the state volume cannot run.
+Volume=${STATE_VOLUME}:/hlds/state:noexec
 ${map_env}Environment=MAXPLAYERS=${START_PLAYERS}
 Environment=PORT=${PORT}
 Environment=BOTS=${BOTS}
@@ -1198,7 +1199,10 @@ HealthCmd=/healthcheck.sh
 HealthInterval=30s
 HealthTimeout=5s
 HealthStartPeriod=60s
-HealthRetries=3${notify}
+HealthRetries=3
+# Podman's default stop timeout is 10s, which SIGKILLs HLDS during the
+# entrypoint's 30s shutdown countdown. This stays under TimeoutStopSec.
+StopTimeout=45${notify}
 
 [Service]
 Restart=on-failure

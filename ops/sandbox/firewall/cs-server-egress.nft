@@ -1,0 +1,73 @@
+#!/usr/sbin/nft -f
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+# Egress filter for the rootless game-server user (defense in depth for HLDS).
+# Only packets whose socket belongs to CS_UID are touched; root, sshd and every
+# other user pass the first rule. With rootless Podman (pasta) the containers'
+# outbound traffic leaves through host sockets owned by that user.
+# Rollback: nft delete table inet cs_egress
+#
+# Limitation: TCP 80/443 stay open to any public address, because GitHub, GHCR
+# and its CDN, the backup worker and Steam's web endpoints all need them and
+# sit behind CDNs. The filter still blocks private, Tailscale, link-local and
+# multicast ranges, other DNS servers, and arbitrary ports.
+#
+# Placeholders (@CS_UID@, @HOST_IP@, @RESOLVERS@, @GITHUB_GIT_V4@) are filled
+# by apply-sandbox.sh. This file has no host address.
+
+define cs_uid = @CS_UID@
+define host_ip = @HOST_IP@
+define resolvers = { @RESOLVERS@ }
+define game_ports = 27015-27017
+define fastdl_port = 27080
+
+table inet cs_egress
+delete table inet cs_egress
+
+table inet cs_egress {
+    set blocked4 {
+        type ipv4_addr
+        flags interval
+        elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16,
+                     172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 }
+    }
+
+    # GitHub "git" IPv4 ranges from https://api.github.com/meta (records push over
+    # SSH). Refresh with the apply script; the list changes over time.
+    set github_ssh {
+        type ipv4_addr
+        flags interval
+        auto-merge
+        elements = { @GITHUB_GIT_V4@ }
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+        meta skuid != $cs_uid accept
+        ct state established,related accept
+        oif "lo" jump loopback
+        ip daddr @blocked4 jump reject_log
+        meta nfproto ipv6 jump reject_log
+        ip daddr $resolvers meta l4proto { udp, tcp } th dport 53 accept
+        tcp dport { 80, 443 } accept
+        # Steam: CM servers (TCP 27015-27050) and master/auth (UDP 27000-27050).
+        tcp dport 27015-27050 accept
+        udp dport 27000-27050 accept
+        ip daddr @github_ssh tcp dport 22 accept
+        jump reject_log
+    }
+
+    # Idle checks query the game ports on loopback; the records exporter may
+    # read FastDL on the public address (delivered over lo).
+    chain loopback {
+        ip daddr { 127.0.0.1, $host_ip } udp dport $game_ports accept
+        ip daddr { 127.0.0.1, $host_ip } tcp dport $fastdl_port accept
+        ip6 daddr ::1 udp dport $game_ports accept
+        jump reject_log
+    }
+
+    chain reject_log {
+        limit rate 6/minute burst 10 packets log prefix "cs-egress-drop: " level warn
+        counter drop
+    }
+}
