@@ -211,6 +211,39 @@ The image column is the repository (`:main` and `:sha-<7>` are added by the scri
 
 Podman auto-update stays off for this reason: it can only follow a moving tag, and the unit is pinned to a digest so a bad publish cannot move it. The timer above is the rollout. Switching back to releases is one line in `update.env`: `CHANNEL=release`.
 
+A `channel=main` or `channel=release` word on an `update.units` line overrides `CHANNEL` for that unit. That is how one host keeps a stable server on releases and a test server on `main` from the same image:
+
+```
+scoutzknivez 27015 channel=release
+cs-server-test 27017 channel=main
+```
+
+A release that needs a person holds only the `channel=release` units; `main` units still roll.
+
+### Test server
+
+A second Counter-Strike server beside the stable one, where the community tries new maps, plugins and modes before a release. `--test-server` (or `CS_TEST=1`) installs it with the bootstrap:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/KevinTCoughlin/cs-server/main/ops/bootstrap-vps.sh \
+  | sudo bash -s -- --test-server --ssh-key "ssh-ed25519 AAAA... you@host"
+```
+
+| | Stable | Test |
+|---|---|---|
+| Unit | `scoutzknivez` | `cs-server-test` |
+| Port | 27015/udp | 27017/udp (`CS_TEST_PORT`) |
+| Image | the release (`CS_SERVER_VERSION`) | `ghcr.io/kevintcoughlin/cs-server:main` (`CS_TEST_IMAGE`) |
+| Rollout | `channel=release` | `channel=main` |
+| Name | `ScoutzKnivez` | `ScoutzKnivez [TEST]` (`CS_TEST_HOSTNAME`) |
+| Config, state | `~/.config/cs-server`, `cs-server-state` | `~/.config/cs-server-test`, `cs-server-state-test` |
+
+It opens its port in the firewall, is in the daily idle restart and the idle reboot's port list, and is backed up like the stable server. The name is written only into the `server.cfg` it seeds (`CS_HOSTNAME` in `install.sh`), so a later rename in that file is kept. Steam lists a server only with its own token: `CS_TEST_GSLT` (one token per server). Without one, players join with `connect <host>:27017`.
+
+On a host that already has `update.units`, the bootstrap adds the `cs-server-test ... channel=main` line and leaves the stable line alone. It warns until that line says `channel=release`.
+
+The path for a change: a pull request merges to `main`, CI publishes `:main`, the test server rolls onto it the next morning, players try it, and a release tag takes it to the stable server.
+
 ### Off-site backups
 
 Daily archives stay on the VPS (`~cs/cs-server-backups`, 14 copies). A copy in an S3-compatible bucket (Cloudflare R2, or another endpoint) is optional and stays disabled until a credentials file exists. Nothing in this repository holds a key.

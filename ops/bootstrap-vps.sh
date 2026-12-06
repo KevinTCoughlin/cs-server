@@ -76,6 +76,10 @@
 #      CS_DOD_MODE and CS_DOD_PASSWORD are passed only to the Day of Defeat
 #      install. An inherited value is removed from the Counter-Strike install,
 #      which exits when it sees one
+#      --test-server (CS_TEST=1) runs install.sh a third time for a test
+#      server: instance "test" on 27017/udp from the image CI publishes for
+#      main, named "ScoutzKnivez [TEST]". The image rollout keeps it on main
+#      and the stable server on releases (channel= in update.units)
 #   9. Install a systemd user timer that restarts each game server at 05:00
 #      America/Los_Angeles, and every 20 minutes until 08:00, when A2S_INFO
 #      reports no human players (CS_RESTART=1 unless CS_RESTART=0).
@@ -136,6 +140,12 @@ DOD_PORT="${CS_DOD_PORT:-27016}"
 # them again afterwards. GNU env applies -u before NAME=VALUE.
 DOD_SCOPED_VARS=(CS_DOD_MODE CS_DOD_PASSWORD)
 FASTDL_PORT="${CS_FASTDL_PORT:-27080}"
+# A test server beside the stable one: what the community tries before a
+# release. Its own instance (cs-server-test), port, config and state volume.
+TEST_SERVER="${CS_TEST:-0}"
+TEST_PORT="${CS_TEST_PORT:-27017}"
+TEST_IMAGE="${CS_TEST_IMAGE:-ghcr.io/kevintcoughlin/cs-server:main}"
+TEST_HOSTNAME="${CS_TEST_HOSTNAME:-ScoutzKnivez [TEST]}"
 SSH_KEYS=()
 ENGINE=""
 ENGINE_WHY=""
@@ -179,6 +189,8 @@ Options:
   --no-update         Do not install the daily image rollout (CS_UPDATE=0)
   --restart-only      Install or remove only that timer, for an existing user
   --dod               Also install Day of Defeat on 27016/udp (CS_DOD=1)
+  --test-server       Also run a test server on 27017/udp from main (CS_TEST=1);
+                      the stable server then follows releases
   --harden-ssh        Password SSH off, root key login kept, plus the
                       pass-2 sshd drop-in. A timer restores sshd unless
                       --confirm-ssh runs from a new session
@@ -211,6 +223,8 @@ Environment (passed through to install.sh when set):
   CS_FASTDL_PORT, CS_MODE, CS_BOTS, CS_PROFILE, SERVER_IP, CS_RCON, CS_GAME,
   CS_INSTANCE, CS_BACKUP (default 1), CS_RESTART (default 1), CS_SSH_PORT,
   CS_DOD, CS_DOD_PORT, CS_DOD_GSLT, CS_GSLT, CS_REBOOT_PORTS
+  CS_TEST, CS_TEST_PORT (27017), CS_TEST_IMAGE (cs-server:main),
+  CS_TEST_HOSTNAME ("ScoutzKnivez [TEST]"), CS_TEST_GSLT (its own token)
   CS_DOD_MODE (pub or match) and CS_DOD_PASSWORD are Day of Defeat only.
   They are removed from the Counter-Strike install.
   CS_PIN_DIGEST=0 leaves the Quadlet image on a tag. The default resolves
@@ -327,6 +341,7 @@ parse_args() {
             --no-update) CS_UPDATE=0; shift ;;
             --restart-only) RESTART_ONLY=1; shift ;;
             --dod) DOD=1; shift ;;
+            --test-server) TEST_SERVER=1; shift ;;
             --harden-ssh) HARDEN_SSH=1; shift ;;
             --confirm-ssh) CONFIRM_SSH=1; shift ;;
             --nopasswd-sudo) NOPASSWD_SUDO=1; shift ;;
@@ -455,6 +470,26 @@ validate() {
         error "Invalid CS_DOD_PASSWORD: use 1 to 32 characters from letters, digits, and !@#^*_=+.-"
     fi
     valid_port CS_FASTDL_PORT "${FASTDL_PORT}" 1024
+    if [[ "${TEST_SERVER}" != "0" && "${TEST_SERVER}" != "1" ]]; then
+        error "Invalid CS_TEST: ${TEST_SERVER} (expected 0 or 1)"
+    fi
+    valid_port CS_TEST_PORT "${TEST_PORT}" 1024
+    if [[ "${TEST_SERVER}" == "1" ]]; then
+        if [[ "${TEST_PORT}" == "${GAME_PORT}" || "${TEST_PORT}" == "27016" ]] ||
+            [[ "${DOD}" == "1" && "${TEST_PORT}" == "${DOD_PORT}" ]]; then
+            error "Test server port ${TEST_PORT} is taken (Counter-Strike ${GAME_PORT}, movement 27016$([[ "${DOD}" == "1" ]] && printf ', Day of Defeat %s' "${DOD_PORT}")); set CS_TEST_PORT"
+        fi
+        if [[ ! "${TEST_IMAGE}" =~ ^[a-z0-9][a-z0-9./_-]*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?$ ]]; then
+            error "Invalid CS_TEST_IMAGE: ${TEST_IMAGE}"
+        fi
+        local hostname_re='^[][A-Za-z0-9 ()|#!.,:@&+_-]{1,63}$'
+        if [[ ! "${TEST_HOSTNAME}" =~ ${hostname_re} ]]; then
+            error "Invalid CS_TEST_HOSTNAME: ${TEST_HOSTNAME} (1 to 63 letters, digits, spaces and []()|#!.,:@&+_-)"
+        fi
+        if [[ -n "${CS_TEST_GSLT:-}" && ! "${CS_TEST_GSLT}" =~ ^[A-Fa-f0-9]{32}$ ]]; then
+            error "Invalid CS_TEST_GSLT: expected a 32-character hex Steam game server token for app 10"
+        fi
+    fi
     if [[ -n "${CS_SSH_PORT:-}" ]]; then
         valid_port CS_SSH_PORT "${CS_SSH_PORT}" 1
     fi
@@ -583,6 +618,9 @@ firewall_words() {
         # names that port above.
         ports="${GAME_PORT}/udp, 27016/udp"
     fi
+    if [[ "${TEST_SERVER}" == "1" ]]; then
+        ports="${ports}, test ${TEST_PORT}/udp"
+    fi
     if [[ "${FASTDL}" == "1" ]]; then
         extra=", fastdl ${FASTDL_PORT}/tcp"
     fi
@@ -679,6 +717,34 @@ build_dod_install_env() {
     fi
 }
 
+# The test server is another Counter-Strike install.sh run: instance "test",
+# its own port, the main image and a name that says what it is. It takes the
+# deploy settings, not the stable server's version, mode or FastDL sidecar.
+build_test_install_env() {
+    local uid="$1" home="$2" name
+    TEST_INSTALL_ENV=(
+        "HOME=${home}"
+        "USER=${DEPLOY_USER}"
+        "LOGNAME=${DEPLOY_USER}"
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        "XDG_RUNTIME_DIR=/run/user/${uid}"
+        "CS_BACKUP=${CS_BACKUP}"
+        "CS_RUNTIME=${ENGINE}"
+        "CS_INSTANCE=test"
+        "CS_PORT=${TEST_PORT}"
+        "CS_SERVER_IMAGE=${TEST_IMAGE}"
+        "CS_HOSTNAME=${TEST_HOSTNAME}"
+    )
+    for name in CS_PIN_DIGEST CS_RCON CS_BACKUP_KEEP SERVER_IP; do
+        if [[ -n "${!name:-}" ]]; then
+            TEST_INSTALL_ENV+=("${name}=${!name}")
+        fi
+    done
+    if [[ -n "${CS_TEST_GSLT:-}" ]]; then
+        TEST_INSTALL_ENV+=("CS_GSLT=${CS_TEST_GSLT}")
+    fi
+}
+
 print_install_command() {
     local installer="$1" item name
     printf 'runuser -u %q -- env' "${DEPLOY_USER}"
@@ -728,7 +794,9 @@ print_plan() {
     else
         info "Backups: off (CS_BACKUP=0)"
     fi
-    if [[ "${CS_UPDATE}" == "1" ]]; then
+    if [[ "${CS_UPDATE}" == "1" && "${TEST_SERVER}" == "1" ]]; then
+        info "Image rollout: cs-server-update.timer, stable server on releases, test server on main, 04:15 America/Los_Angeles every 20 min through 07:55"
+    elif [[ "${CS_UPDATE}" == "1" ]]; then
         info "Image rollout: cs-server-update.timer tracks main (CHANNEL=release for tags), 04:15 America/Los_Angeles every 20 min through 07:55"
     else
         info "Image rollout: off (CS_UPDATE=0)"
@@ -759,6 +827,12 @@ print_plan() {
         info "Day of Defeat (${CS_DOD_MODE:-pub}) on ${DOD_PORT}/udp, unit dod-server, volume dod-server-state:"
         # print_install_command reads INSTALL_ENV.
         INSTALL_ENV=("${DOD_INSTALL_ENV[@]}")
+        print_install_command "${installer}"
+    fi
+    if [[ "${TEST_SERVER}" == "1" ]]; then
+        build_test_install_env "${uid}" "${home}"
+        info "Test server on ${TEST_PORT}/udp from ${TEST_IMAGE}, unit cs-server-test, volume cs-server-state-test (rollout: test on main, stable on releases):"
+        INSTALL_ENV=("${TEST_INSTALL_ENV[@]}")
         print_install_command "${installer}"
     fi
 }
@@ -1770,6 +1844,22 @@ install_tmpfiles() {
     ok "Maintenance lock file is declared (idle restart, idle reboot, image rollout)"
 }
 
+# The test server rolls on main. An existing update.units gets its line once;
+# the stable line is the operator's and is not rewritten, so a host that
+# already ran on main is told how to move it to releases.
+install_test_units_line() {
+    local units="$1"
+    [[ "${TEST_SERVER}" == "1" ]] || return 0
+    if ! grep -Eq '^[[:space:]]*cs-server-test[[:space:]]' "${units}"; then
+        printf 'cs-server-test %s channel=main\n' "${TEST_PORT}" >> "${units}"
+        ok "Image rollout: cs-server-test follows main"
+    fi
+    if grep -Eq '^[[:space:]]*scoutzknivez[[:space:]]' "${units}" &&
+        ! grep -Eq '^[[:space:]]*scoutzknivez[[:space:]].*channel=release' "${units}"; then
+        warn "The stable server is not on channel=release in ${units}. Add channel=release to its scoutzknivez line so it only takes tagged releases."
+    fi
+}
+
 # Seed update.env and update.units only when missing, so a later bootstrap
 # does not reset CHANNEL or a movement line the operator added.
 install_update() {
@@ -1816,14 +1906,18 @@ EOF
         chown "${DEPLOY_USER}:${DEPLOY_USER}" "${home}/.config/cs-server/update.env"
         chmod 644 "${home}/.config/cs-server/update.env"
     fi
+    local stable_channel=""
+    if [[ "${TEST_SERVER}" == "1" ]]; then
+        stable_channel=" channel=release"
+    fi
     if [[ ! -f "${home}/.config/cs-server/update.units" ]]; then
         cat > "${home}/.config/cs-server/update.units" <<EOF
-# name port [image] [sidecar ...]
+# name port [image] [sidecar ...] [channel=main|release]
 # The image defaults to CS_UPDATE_IMAGE, or to the repository already in the
 # Quadlet Image= line when that is a registry image. Extra names share that
 # image: they restart with the unit and roll back with it. A localhost image
-# is left alone.
-scoutzknivez ${GAME_PORT}
+# is left alone. channel= overrides CHANNEL (update.env) for one unit.
+scoutzknivez ${GAME_PORT}${stable_channel}
 # Movement image (climb and surf maps): ghcr.io/kevintcoughlin/cs-server-movement
 # :main and :sha-<7>. Uncomment when those Quadlets are installed. The sidecar
 # is not a game port; it is pinned and restarted with the game unit.
@@ -1832,6 +1926,7 @@ EOF
         chown "${DEPLOY_USER}:${DEPLOY_USER}" "${home}/.config/cs-server/update.units"
         chmod 644 "${home}/.config/cs-server/update.units"
     fi
+    install_test_units_line "${home}/.config/cs-server/update.units"
     user_systemctl daemon-reload
     user_systemctl enable --now cs-server-update.timer
     ok "Image rollout installed (tracks main; CHANNEL=release in update.env for tags)"
@@ -1865,6 +1960,9 @@ idle_reboot_ports() {
     ports="${GAME_PORT}"
     if [[ "${DOD}" == "1" && "${DOD_PORT}" != "${GAME_PORT}" ]]; then
         ports="${ports} ${DOD_PORT}"
+    fi
+    if [[ "${TEST_SERVER}" == "1" ]]; then
+        ports="${ports} ${TEST_PORT}"
     fi
     for p in 27015 27016; do
         case " ${ports} " in
@@ -2027,6 +2125,9 @@ game_port_define() {
     if [[ "${DOD}" == "1" && "${DOD_PORT}" != "${GAME_PORT}" ]]; then
         list="${list}, ${DOD_PORT}"
     fi
+    if [[ "${TEST_SERVER}" == "1" ]]; then
+        list="${list}, ${TEST_PORT}"
+    fi
     if [[ ", ${list}," != *", 27016,"* ]]; then
         list="${list}, 27016"
     fi
@@ -2086,6 +2187,9 @@ apply_firewall() {
 
     if [[ "${FIREWALL}" == "nftables" ]]; then
         enable_and_reload cs-server-input.service
+        if [[ "${TEST_SERVER}" == "1" ]]; then
+            ok "nftables allows the test server's ${TEST_PORT}/udp"
+        fi
         if [[ "${DOD}" == "1" ]]; then
             ok "nftables allows SSH ${SSH_PORT}/tcp and ${GAME_PORT}/udp and ${DOD_PORT}/udp"
         else
@@ -2099,6 +2203,9 @@ apply_firewall() {
             ufw allow "${DOD_PORT}/udp"
         elif [[ "${GAME_PORT}" != "27016" ]]; then
             ufw allow 27016/udp
+        fi
+        if [[ "${TEST_SERVER}" == "1" ]]; then
+            ufw allow "${TEST_PORT}/udp"
         fi
         if [[ "${FASTDL}" == "1" ]]; then
             ufw allow "${FASTDL_PORT}/tcp"
@@ -2118,6 +2225,9 @@ apply_firewall() {
             firewall-cmd --permanent --add-port="${DOD_PORT}/udp"
         elif [[ "${GAME_PORT}" != "27016" ]]; then
             firewall-cmd --permanent --add-port=27016/udp
+        fi
+        if [[ "${TEST_SERVER}" == "1" ]]; then
+            firewall-cmd --permanent --add-port="${TEST_PORT}/udp"
         fi
         if [[ "${FASTDL}" == "1" ]]; then
             firewall-cmd --permanent --add-port="${FASTDL_PORT}/tcp"
@@ -2233,6 +2343,13 @@ write_restart_files() {
                 printf 'dod-server %s\n' "${DOD_PORT}"
             fi
         fi
+        if [[ "${TEST_SERVER}" == "1" ]]; then
+            if [[ -n "${host}" ]]; then
+                printf 'cs-server-test %s %s\n' "${TEST_PORT}" "${host}"
+            else
+                printf 'cs-server-test %s\n' "${TEST_PORT}"
+            fi
+        fi
     } > "${dest}"
     chown "${DEPLOY_USER}:${DEPLOY_USER}" "${dest}"
     chmod 644 "${dest}"
@@ -2300,6 +2417,12 @@ run_installer() {
             INSTALL_ENV=("${DOD_INSTALL_ENV[@]}")
             print_install_command "${installer}"
         fi
+        if [[ "${TEST_SERVER}" == "1" ]]; then
+            build_test_install_env "${uid}" "${home}"
+            info "Test server install command:"
+            INSTALL_ENV=("${TEST_INSTALL_ENV[@]}")
+            print_install_command "${installer}"
+        fi
         install_offsite
         install_restore_test
         install_update
@@ -2319,6 +2442,11 @@ run_installer() {
         build_dod_install_env "${uid}" "${home}"
         info "Installing Day of Defeat on ${DOD_PORT}/udp"
         "${runuser_bin}" -u "${DEPLOY_USER}" -- env "${unset_args[@]}" "${DOD_INSTALL_ENV[@]}" bash "${installer}"
+    fi
+    if [[ "${TEST_SERVER}" == "1" ]]; then
+        build_test_install_env "${uid}" "${home}"
+        info "Installing the test server on ${TEST_PORT}/udp (${TEST_IMAGE})"
+        "${runuser_bin}" -u "${DEPLOY_USER}" -- env "${unset_args[@]}" "${TEST_INSTALL_ENV[@]}" bash "${installer}"
     fi
     install_offsite
     install_restore_test

@@ -339,6 +339,24 @@ install CS_PORT=80
 expect_die "privileged CS_PORT" "Invalid CS_PORT"
 install 'CS_PORT=27016;quit'
 expect_die "bad CS_PORT" "Invalid CS_PORT"
+# CS_HOSTNAME names a newly seeded server.cfg (a test server beside the
+# stable one) and never rewrites an existing file.
+install 'CS_INSTANCE=test' CS_PORT=27017 'CS_HOSTNAME=ScoutzKnivez [TEST]'
+expect_ok "install of a named test instance"
+TEST_CFG="${HOME_DIR}/.config/cs-server-test/server.cfg"
+assert_eq "hostname: seeded server.cfg is renamed" 'hostname "ScoutzKnivez [TEST]"' \
+    "$(grep '^hostname ' "${TEST_CFG}")"
+assert_eq "hostname: exactly one hostname line" "1" "$(count_lines "${TEST_CFG}" "hostname")"
+assert_eq "hostname: the default server keeps its name" 'hostname "ScoutzKnivez"' \
+    "$(grep '^hostname ' "${CONFIG}/server.cfg")"
+install 'CS_INSTANCE=test' CS_PORT=27017 'CS_HOSTNAME=Renamed Later'
+expect_ok "reinstall of the test instance"
+assert_eq "hostname: an existing server.cfg is not rewritten" 'hostname "ScoutzKnivez [TEST]"' \
+    "$(grep '^hostname ' "${TEST_CFG}")"
+install 'CS_INSTANCE=bad' CS_PORT=27018 'CS_HOSTNAME=x"; quit'
+expect_die "hostname: quotes and semicolons are refused" "Invalid CS_HOSTNAME"
+ANSWERS=$'y\ny' install CS_INSTANCE=test FAKE_VOLUME=1 -- --uninstall
+expect_ok "uninstall of the test instance"
 ANSWERS=$'y\ny' install CS_INSTANCE=match-2 FAKE_VOLUME=1 -- --uninstall
 expect_ok "uninstall of the named instance"
 [[ ! -e "${INSTANCE_UNIT}" ]] || fail "instance unit survived its uninstall"

@@ -319,6 +319,52 @@ assert_eq "default image still rolled" \
     "ghcr.io/kevintcoughlin/cs-server:sha-${SHORT}@${NEW}" "$(image_of scoutzknivez)"
 FAIL_PULL_MATCH=
 
+# Per-unit channel: a stable server on releases beside a test server on main,
+# both from the default repository. CHANNEL (update.env) is only the default.
+printf 'scoutzknivez 27015 channel=release\ncs-server-next 27017 ghcr.io/kevintcoughlin/cs-server channel=main\n' > "${WORK}/units"
+unit_file
+write_unit cs-server-next "ghcr.io/kevintcoughlin/cs-server:old@${OLD}"
+printf '{"tag_name":"v9.9.9","body":"Bug fixes only."}\n' > "${FIX}/release.json"
+CHANNEL=main run_update --dry-run
+[[ "${status}" -eq 0 ]] || fail "mixed channels dry-run: ${output}"
+assert_contains "release unit follows the release tag" "${output}" \
+    "dry-run: scoutzknivez would set Image=ghcr.io/kevintcoughlin/cs-server:9.9.9@${NEW}"
+assert_contains "main unit follows the main branch" "${output}" \
+    "dry-run: cs-server-next would set Image=ghcr.io/kevintcoughlin/cs-server:sha-${SHORT}@${NEW}"
+
+CHANNEL=main run_update --now
+[[ "${status}" -eq 0 ]] || fail "mixed channels rollout: ${output}"
+assert_eq "stable unit is pinned to the release" \
+    "ghcr.io/kevintcoughlin/cs-server:9.9.9@${NEW}" "$(image_of scoutzknivez)"
+assert_eq "test unit is pinned to main" \
+    "ghcr.io/kevintcoughlin/cs-server:sha-${SHORT}@${NEW}" "$(image_of cs-server-next)"
+
+# A release that needs a human holds the stable unit only; main still rolls.
+printf '{"tag_name":"v9.9.9","body":"This is BREAKING"}\n' > "${FIX}/release.json"
+unit_file
+write_unit cs-server-next "ghcr.io/kevintcoughlin/cs-server:old@${OLD}"
+CHANNEL=main run_update --now
+[[ "${status}" -eq 0 ]] || fail "breaking release with a main unit: ${output}"
+assert_contains "breaking release is reported" "${output}" "needs a human"
+assert_eq "stable unit waits for a human" \
+    "ghcr.io/kevintcoughlin/cs-server:old@${OLD}" "$(image_of scoutzknivez)"
+assert_eq "test unit still rolls to main" \
+    "ghcr.io/kevintcoughlin/cs-server:sha-${SHORT}@${NEW}" "$(image_of cs-server-next)"
+printf '{"tag_name":"v9.9.9","body":"Bug fixes only."}\n' > "${FIX}/release.json"
+
+# The channel word does not become a sidecar name, and a bad one is refused.
+printf 'cs-server-next 27017 channel=main\n' > "${WORK}/units"
+write_unit cs-server-next "ghcr.io/kevintcoughlin/cs-server:old@${OLD}"
+CHANNEL=release run_update --dry-run
+assert_contains "channel word alone overrides CHANNEL" "${output}" \
+    "cs-server-next would set Image=ghcr.io/kevintcoughlin/cs-server:sha-${SHORT}@${NEW}"
+assert_not_contains "channel word is not a unit" "${output}" "channel=main.container"
+printf 'cs-server-next 27017 channel=nightly\n' > "${WORK}/units"
+run_update --dry-run
+[[ "${status}" -ne 0 ]] || fail "bad channel should fail: ${output}"
+assert_contains "bad channel is named" "${output}" "bad channel"
+CHANNEL=main
+
 if command -v systemd-analyze >/dev/null 2>&1; then
     systemd-analyze calendar -- '*-*-* 04..07:15/20:00 America/Los_Angeles' >/dev/null
 fi
