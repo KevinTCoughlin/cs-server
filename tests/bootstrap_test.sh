@@ -65,6 +65,8 @@ assert_contains "--help mentions the key flag" "${output}" "--ssh-key"
 assert_contains "--help mentions opting out of the daily restart" "${output}" "--no-restart"
 assert_contains "--help mentions installing only the daily restart" "${output}" "--restart-only"
 assert_contains "--help mentions ssh hardening" "${output}" "--harden-ssh"
+assert_contains "--help mentions allow-users" "${output}" "--allow-users"
+assert_contains "--help mentions confirm-ssh" "${output}" "--confirm-ssh"
 assert_contains "--help mentions host key regeneration" "${output}" "--regenerate-host-keys"
 assert_contains "--help mentions nopasswd sudo" "${output}" "--nopasswd-sudo"
 
@@ -115,6 +117,12 @@ assert_contains "debian 13 turns backups on" "${output}" "CS_BACKUP=1"
 assert_not_contains "debian 13 does not install Day of Defeat" "${output}" "CS_GAME=dod"
 assert_contains "debian 13 uses the checkout installer" "${output}" "${ROOT}/install.sh"
 assert_contains "debian 13 changed nothing" "${output}" "Dry run: nothing was changed"
+assert_contains "debian 13 installs pass 2 sysctl" "${output}" "62-cs-hardening-extra.conf"
+assert_contains "debian 13 leaves sysrq commented" "${output}" "sysrq and log_martians stay commented"
+assert_contains "debian 13 installs auditd" "${output}" "auditd"
+assert_contains "debian 13 installs needrestart" "${output}" "needrestart"
+assert_contains "debian 13 installs debsums" "${output}" "debsums"
+assert_contains "debian 13 installs apt-show-versions" "${output}" "apt-show-versions"
 if id cstest193c >/dev/null 2>&1; then
     fail "dry-run created the deploy user"
 fi
@@ -185,6 +193,66 @@ status=$?
 expect_ok "harden with nopasswd sudo"
 assert_contains "nopasswd turns root ssh off" "${output}" "PermitRootLogin no"
 assert_contains "nopasswd installs sudoers" "${output}" "NOPASSWD sudo"
+
+run_boot "${DEBIAN13}" --user cstest193c --allow-users "root cs" --dry-run
+expect_die "allow-users needs ssh hardening" "only used with --harden-ssh or --confirm-ssh"
+
+run_boot "${DEBIAN13}" --user cstest193c --harden-ssh --allow-users "Root" --dry-run
+expect_die "allow-users rejects a capital letter" "plain user names separated by single spaces"
+
+run_boot "${DEBIAN13}" --user cstest193c --confirm-ssh --harden-ssh --dry-run
+expect_die "confirm is not applied in the same command" "--confirm-ssh and --harden-ssh are separate commands"
+
+output=$(env -i PATH="/var/empty" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 CS_SSH_REVERT_AFTER=soon \
+    "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --dry-run 2>&1) && status=0 || status=$?
+expect_die "revert window must be a systemd interval" "Invalid CS_SSH_REVERT_AFTER"
+
+run_boot "${DEBIAN13}" --user cstest193c --confirm-ssh --dry-run
+expect_ok "confirm dry-run"
+assert_contains "confirm would stop the timer" "${output}" "would stop cs-ssh-revert.timer"
+assert_contains "confirm dry-run has no AllowUsers yet" "${output}" "no AllowUsers line"
+assert_contains "confirm dry-run changes nothing" "${output}" "Dry run: nothing was changed"
+
+ROOT_KEYS="${WORK}/root-keys"
+mkdir -p "${ROOT_KEYS}"
+cp "${KEY_DIR}/id_ed25519.pub" "${ROOT_KEYS}/authorized_keys"
+output=$(env -i PATH="${SSH_TOOLS}:/usr/bin:/bin" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 \
+    CS_DEPLOY_HOME="${HOME_KEYS}" CS_ROOT_AUTHORIZED_KEYS="${ROOT_KEYS}/authorized_keys" \
+    SUDO_USER=cs CS_SSH_REVERT_AFTER=30s \
+    "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --harden-ssh --allow-users "root" --dry-run 2>&1) && status=0 || status=$?
+expect_die "allow-users must include the invoking user" "AllowUsers must include the user running this (cs)"
+
+output=$(env -i PATH="${SSH_TOOLS}:/usr/bin:/bin" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 \
+    CS_DEPLOY_HOME="${HOME_KEYS}" SUDO_USER=root \
+    "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --harden-ssh --allow-users "root nosuchuserzz" --dry-run 2>&1) && status=0 || status=$?
+expect_die "allow-users rejects a missing account" "AllowUsers: no such user nosuchuserzz"
+
+mkdir -p "${WORK}/id-stub"
+cat > "${WORK}/id-stub/id" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "${WORK}/id-stub/id"
+output=$(env -i PATH="${WORK}/id-stub:${SSH_TOOLS}" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 \
+    CS_DEPLOY_HOME="${HOME_KEYS}" CS_ROOT_AUTHORIZED_KEYS="${ROOT_KEYS}/authorized_keys" \
+    SUDO_USER=cstest193c \
+    "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --harden-ssh --dry-run 2>&1)
+status=$?
+expect_ok "default AllowUsers when both keys exist"
+assert_contains "default AllowUsers lists root and the deploy user" "${output}" "AllowUsers root cstest193c"
+assert_contains "pass 2 drop-in is part of harden" "${output}" "01-cs-hardening.conf"
+assert_contains "harden starts the revert timer" "${output}" "cs-ssh-revert.timer"
+assert_contains "harden leaves the port and firewall" "${output}" "The SSH port and the firewall stay as they are"
+assert_contains "harden dry-run still changes nothing" "${output}" "Dry run: nothing was changed"
+
+output=$(env -i PATH="${SSH_TOOLS}:/usr/bin:/bin" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 \
+    CS_DEPLOY_HOME="${HOME_KEYS}" CS_ROOT_AUTHORIZED_KEYS="${ROOT_KEYS}/authorized_keys" \
+    SUDO_USER=root CS_SSH_REVERT_AFTER=30s \
+    "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --harden-ssh --allow-users "root" --dry-run 2>&1)
+status=$?
+expect_ok "explicit AllowUsers root"
+assert_contains "explicit AllowUsers is echoed" "${output}" "AllowUsers root"
+assert_contains "custom revert window is echoed" "${output}" "a 30s timer"
 
 output=$(env -i PATH="/var/empty" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 \
     "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --regenerate-host-keys --dry-run 2>&1)

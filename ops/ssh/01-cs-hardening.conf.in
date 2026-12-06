@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+# Hardening pass 2 (2026-12). Named 01- so sshd reads it after
+# 00-cs-server.conf and before 50-* and a provider 99-ctrl.conf (sshd keeps
+# the first value it reads). It does not set login methods
+# (PermitRootLogin, PasswordAuthentication, KbdInteractiveAuthentication,
+# PubkeyAuthentication), the SSH port, or anything the firewall reads.
+# bootstrap-vps.sh --harden-ssh fills AllowUsers from --allow-users, or from
+# "root <deploy user>" when both have a key. The line is omitted otherwise.
+# Rollback: delete this file, then `sshd -t && systemctl reload ssh`.
+# A revert timer does that on its own unless --confirm-ssh stops it.
+LogLevel VERBOSE
+TCPKeepAlive no
+PermitUserEnvironment no
+AllowUsers __ALLOW_USERS__
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-512,hmac-sha2-256,umac-128@openssh.com

@@ -33,6 +33,16 @@
 #      sshd -T agree. It does not restart sshd. Root key login stays
 #      (PermitRootLogin prohibit-password). It does not require sudo: a
 #      locked password is normal, and root's key is the admin path.
+#      The same step writes sshd_config.d/01-cs-hardening.conf (verbose
+#      logging, no SHA-1 MACs, optional AllowUsers). That file does not
+#      change login methods, the SSH port, or the firewall. --allow-users
+#      sets AllowUsers. It refuses a list that omits the user running the
+#      script or names an account that does not exist. When the flag is
+#      omitted and both root and the deploy user have a key, the list is
+#      those two. After a successful reload, cs-ssh-revert.timer restores
+#      the previous sshd config (default 5 minutes, CS_SSH_REVERT_AFTER)
+#      unless a new session runs --confirm-ssh. A failed sshd -t or sshd -T
+#      still restores immediately and does not reload.
 #      --nopasswd-sudo is opt-in. With --harden-ssh it also sets
 #      PermitRootLogin no, and only after NOPASSWD sudo for the deploy user
 #      actually works. --regenerate-host-keys is off unless passed. It backs
@@ -43,9 +53,15 @@
 #      when Podman is already installed
 #   5. Enable unattended-upgrades (Automatic-Reboot false) and fail2ban's
 #      sshd jail: systemd journal, nftables, maxretry 5, bans of 1h that
-#      double up to 1w. Install /etc/sysctl.d/61-cs-hardening.conf. Install
-#      cs-reboot-if-idle, which reboots for a pending kernel update only when
-#      no human is on a game port and no SSH session is open.
+#      double up to 1w. Install /etc/sysctl.d/60-cs-server.conf,
+#      61-cs-hardening.conf and 62-cs-hardening-extra.conf (sysrq and
+#      log_martians stay commented in 62). Install a modprobe blacklist,
+#      needrestart in list-only mode, an apt hook that sets
+#      /var/run/reboot-required when PID 1 or a user manager is still on
+#      old libraries, auditd rules, debsums and apt-show-versions, and
+#      tighter modes on crontab, sshd_config, sudoers.d and /root.
+#      Install cs-reboot-if-idle, which reboots for a pending kernel update
+#      only when no human is on a game port and no SSH session is open.
 #   6. Install the query-flood nftables unit and reload it, so a second run
 #      picks up new ports. Allow SSH, 27015/udp and 27016/udp (the movement
 #      server, which this script does not install), plus the FastDL port when
@@ -77,9 +93,12 @@
 # which rootless Podman needs.
 #
 # Tests point CS_OS_RELEASE at a fake os-release file and CS_DEPLOY_HOME at a
-# home directory that is not the real account. CS_BOOTSTRAP_CALL names
-# install_fail2ban_jails and CS_FAIL2BAN_DIR is a scratch directory (not under
-# /etc): the script writes the jail files there and exits.
+# home directory that is not the real account. CS_BOOTSTRAP_CALL names one
+# test hook and the script exits after it: install_fail2ban_jails
+# (CS_FAIL2BAN_DIR, not under /etc), check_allow_users, resolve_allow_users,
+# render_ssh_pass2, install_perms (CS_PERMS_ROOT), render_audit_rules
+# (CS_AUDIT_ROOT), retire_same_file. A leaked hook variable cannot write
+# under /etc or /root.
 set -euo pipefail
 
 RAW_BASE="https://raw.githubusercontent.com/KevinTCoughlin/cs-server/main"
@@ -89,8 +108,13 @@ SSH_KEY_FILE=""
 DRY_RUN=0
 RUN_INSTALL=1
 HARDEN_SSH=0
+CONFIRM_SSH=0
 NOPASSWD_SUDO=0
 REGEN_HOST_KEYS=0
+ALLOW_USERS=""
+ALLOW_USERS_EXPLICIT=0
+SSH_REVERT_AFTER="${CS_SSH_REVERT_AFTER:-5min}"
+SSH_REVERT_UNIT=cs-ssh-revert
 INSTALLER_STORE="/usr/local/lib/cs-server/install.sh"
 if [[ -z "${CS_BACKUP+x}" ]]; then
     CS_BACKUP=1
@@ -155,7 +179,16 @@ Options:
   --no-update         Do not install the daily image rollout (CS_UPDATE=0)
   --restart-only      Install or remove only that timer, for an existing user
   --dod               Also install Day of Defeat on 27016/udp (CS_DOD=1)
-  --harden-ssh        Password SSH off, root key login kept; nothing else
+  --harden-ssh        Password SSH off, root key login kept, plus the
+                      pass-2 sshd drop-in. A timer restores sshd unless
+                      --confirm-ssh runs from a new session
+  --allow-users LIST  Space-separated AllowUsers names. Only with
+                      --harden-ssh or --confirm-ssh. Refuses a list that
+                      omits the invoking user or names a missing account.
+                      When omitted and both root and the deploy user have
+                      a key, the list is those two
+  --confirm-ssh       Keep the sshd change: stop the revert timer. Run
+                      this from a new session, with the same --allow-users
   --nopasswd-sudo     Let the deploy user sudo without a password. With
                       --harden-ssh, also turn root SSH login off
   --regenerate-host-keys
@@ -169,6 +202,9 @@ SSH logins are not changed unless you pass --harden-ssh. Before that, from a
 second terminal, confirm a key login (ssh <user>@<host>, or ssh root@<host>
 when the deploy user's password is locked). --harden-ssh does not need sudo.
 Root key login stays the admin path unless you also pass --nopasswd-sudo.
+After --harden-ssh reloads sshd, open a new session and run --confirm-ssh
+before the revert timer (default 5 minutes) puts the previous sshd config
+back. CS_SSH_REVERT_AFTER changes that window (for example 5min or 30s).
 
 Environment (passed through to install.sh when set):
   CS_SERVER_VERSION, CS_SERVER_IMAGE, CS_PIN_DIGEST, CS_PORT, CS_FASTDL,
@@ -292,8 +328,16 @@ parse_args() {
             --restart-only) RESTART_ONLY=1; shift ;;
             --dod) DOD=1; shift ;;
             --harden-ssh) HARDEN_SSH=1; shift ;;
+            --confirm-ssh) CONFIRM_SSH=1; shift ;;
             --nopasswd-sudo) NOPASSWD_SUDO=1; shift ;;
             --regenerate-host-keys) REGEN_HOST_KEYS=1; shift ;;
+            --allow-users)
+                [[ $# -ge 2 ]] || error "--allow-users needs a list of user names"
+                [[ -n "$2" ]] || error "--allow-users needs a list of user names"
+                ALLOW_USERS="$2"
+                ALLOW_USERS_EXPLICIT=1
+                shift 2
+                ;;
             --user)
                 [[ $# -ge 2 ]] || error "--user needs a name"
                 DEPLOY_USER="$2"
@@ -357,6 +401,27 @@ validate() {
     fi
     if [[ "${RESTART_ONLY}" == "1" && "${NOPASSWD_SUDO}" == "1" ]]; then
         error "--restart-only and --nopasswd-sudo are separate commands"
+    fi
+    if [[ "${RESTART_ONLY}" == "1" && "${CONFIRM_SSH}" == "1" ]]; then
+        error "--restart-only and --confirm-ssh are separate commands"
+    fi
+    if [[ "${CONFIRM_SSH}" == "1" && "${HARDEN_SSH}" == "1" ]]; then
+        error "--confirm-ssh and --harden-ssh are separate commands"
+    fi
+    if [[ "${CONFIRM_SSH}" == "1" && "${REGEN_HOST_KEYS}" == "1" ]]; then
+        error "--confirm-ssh and --regenerate-host-keys are separate commands"
+    fi
+    if [[ "${CONFIRM_SSH}" == "1" && "${NOPASSWD_SUDO}" == "1" ]]; then
+        error "--confirm-ssh and --nopasswd-sudo are separate commands"
+    fi
+    if [[ "${ALLOW_USERS_EXPLICIT}" == "1" && "${HARDEN_SSH}" != "1" && "${CONFIRM_SSH}" != "1" ]]; then
+        error "--allow-users is only used with --harden-ssh or --confirm-ssh"
+    fi
+    if [[ "${ALLOW_USERS_EXPLICIT}" == "1" ]]; then
+        validate_allow_users_syntax "${ALLOW_USERS}"
+    fi
+    if [[ ! "${SSH_REVERT_AFTER}" =~ ^[1-9][0-9]*(s|min|h)$ ]]; then
+        error "Invalid CS_SSH_REVERT_AFTER: ${SSH_REVERT_AFTER} (expected 5min, 30s, or 1h)"
     fi
     if [[ -n "${CS_REBOOT_PORTS:-}" ]]; then
         local reboot_port
@@ -501,7 +566,7 @@ deploy_has_nopasswd() {
 }
 
 fill_packages() {
-    PACKAGES=(ca-certificates curl nftables fail2ban unattended-upgrades dbus-user-session sudo python3 rclone iproute2)
+    PACKAGES=(ca-certificates curl nftables fail2ban unattended-upgrades dbus-user-session sudo python3 rclone iproute2 auditd needrestart debsums apt-show-versions)
     if [[ "${ENGINE}" == "podman" ]]; then
         PACKAGES+=(podman uidmap)
     else
@@ -641,6 +706,7 @@ print_plan() {
     info "Downloads: install ca-certificates and curl before anything is fetched"
     info "SSH: authentication unchanged (run --harden-ssh after a key login works; root key login stays unless --nopasswd-sudo)"
     info "Hardening: unattended-upgrades (no automatic reboot), fail2ban sshd jail (1h bans, growing to 1w, nftables), sysctl 60-cs-server.conf and 61-cs-hardening.conf"
+    info "Hardening pass 2: sysctl 62-cs-hardening-extra.conf (sysrq and log_martians stay commented), modprobe blacklist, needrestart list-only, reboot-flag apt hook, auditd, debsums, apt-show-versions, tighter permissions"
     info "Idle reboot: cs-reboot-if-idle.timer, 04:05 to 07:45 America/Los_Angeles every 20 min, only when a reboot is pending, no human is playing, and no SSH session is open"
     info "Journal: persistent, 200M, kept 1 month"
     info "OOM: sshd -900, game containers 500"
@@ -864,12 +930,241 @@ EOF
     ok "NOPASSWD sudo installed for ${DEPLOY_USER} (${file})"
 }
 
+root_authorized_keys() {
+    printf '%s\n' "${CS_ROOT_AUTHORIZED_KEYS:-/root/.ssh/authorized_keys}"
+}
+
+# The account that would be locked out. sudo from cs sets SUDO_USER=cs;
+# a root shell has no SUDO_USER.
+invoking_user() {
+    if [[ -n "${SUDO_USER:-}" ]]; then
+        printf '%s\n' "${SUDO_USER}"
+        return 0
+    fi
+    printf '%s\n' root
+}
+
+validate_allow_users_syntax() {
+    local list="$1"
+    [[ "${list}" =~ ^[a-z_][a-z0-9_-]*( [a-z_][a-z0-9_-]*)*$ ]] ||
+        error "--allow-users must be plain user names separated by single spaces"
+}
+
+user_key_file() {
+    local u="$1" home=""
+    if [[ "${u}" == "root" ]]; then
+        root_authorized_keys
+        return 0
+    fi
+    if [[ "${u}" == "${DEPLOY_USER}" ]]; then
+        printf '%s\n' "$(deploy_home)/.ssh/authorized_keys"
+        return 0
+    fi
+    if command -v getent >/dev/null 2>&1; then
+        home=$(getent passwd "${u}" | cut -d: -f6 || true)
+    fi
+    if [[ -z "${home}" ]]; then
+        home="/home/${u}"
+    fi
+    printf '%s\n' "${home}/.ssh/authorized_keys"
+}
+
+# AllowUsers can lock a session out. The list must name real accounts, must
+# include whoever is running this, and must include someone who already has
+# a key. A dry run skips the id(1) check when id is not on PATH (the
+# container plan) and still rejects a list that omits the invoking user.
+check_allow_users() {
+    local u="" me="" found=0 keyed=0 keyfile=""
+    local -a users=()
+    [[ -n "${ALLOW_USERS}" ]] || return 0
+    validate_allow_users_syntax "${ALLOW_USERS}"
+    me=$(invoking_user)
+    read -r -a users <<< "${ALLOW_USERS}"
+    for u in "${users[@]}"; do
+        if command -v id >/dev/null 2>&1; then
+            id "${u}" >/dev/null 2>&1 || error "AllowUsers: no such user ${u}"
+        elif [[ "${DRY_RUN}" != "1" ]]; then
+            error "id is required to check AllowUsers"
+        fi
+        if [[ "${u}" == "${me}" ]]; then
+            found=1
+        fi
+        keyfile=$(user_key_file "${u}")
+        if [[ -s "${keyfile}" ]]; then
+            keyed=1
+        fi
+    done
+    if [[ "${found}" != "1" ]]; then
+        error "AllowUsers must include the user running this (${me}), or you lock yourself out"
+    fi
+    if [[ "${keyed}" != "1" ]]; then
+        error "No listed user has an authorized_keys file"
+    fi
+}
+
+# Default only when both accounts can log in with a key. Otherwise leave
+# AllowUsers unset: a one-sided list would lock the other account out.
+resolve_allow_users() {
+    local root_keys="" deploy_keys=""
+    [[ "${ALLOW_USERS_EXPLICIT}" == "1" ]] && return 0
+    root_keys=$(root_authorized_keys)
+    deploy_keys="$(deploy_home)/.ssh/authorized_keys"
+    if authorized_keys_ok "${root_keys}" && authorized_keys_ok "${deploy_keys}"; then
+        if [[ "${DEPLOY_USER}" == "root" ]]; then
+            ALLOW_USERS="root"
+        else
+            ALLOW_USERS="root ${DEPLOY_USER}"
+        fi
+    fi
+}
+
+render_ssh_pass2() {
+    local src="" rendered=""
+    src=$(ops_file ssh/01-cs-hardening.conf.in)
+    if [[ -n "${ALLOW_USERS}" ]]; then
+        rendered=$(sed "s|__ALLOW_USERS__|${ALLOW_USERS}|" "${src}")
+        if [[ "${rendered}" == *"__ALLOW_USERS__"* ]]; then
+            error "AllowUsers placeholder was not filled"
+        fi
+        printf '%s\n' "${rendered}"
+        return 0
+    fi
+    grep -v '^AllowUsers ' "${src}"
+}
+
+ssh_listen_port() {
+    local bin="$1" line=""
+    line=$("${bin}" -T 2>/dev/null | awk '$1 == "port" { print $2; exit }' || true)
+    printf '%s\n' "${line}"
+}
+
+# Pass-2 settings plus the port we observed before the edit. Login methods
+# are checked separately by sshd_effective_ok (the 00- drop-in).
+sshd_pass2_ok() {
+    local bin="$1" prev_port="$2" effective="" macs="" got="" port=""
+    effective=$("${bin}" -T 2>/dev/null) || return 1
+    grep -qi '^loglevel verbose$' <<< "${effective}" || return 1
+    grep -qi '^tcpkeepalive no$' <<< "${effective}" || return 1
+    grep -qi '^permituserenvironment no$' <<< "${effective}" || return 1
+    macs=$(awk '$1 == "macs" { print $2; exit }' <<< "${effective}")
+    [[ -n "${macs}" ]] || return 1
+    [[ "${macs}" != *hmac-sha1* ]] || return 1
+    [[ "${macs}" == *hmac-sha2-512-etm@openssh.com* ]] || return 1
+    if [[ -n "${prev_port}" ]]; then
+        port=$(awk '$1 == "port" { print $2; exit }' <<< "${effective}")
+        [[ "${port}" == "${prev_port}" ]] || return 1
+    fi
+    if [[ -n "${ALLOW_USERS}" ]]; then
+        got=$(awk '$1 == "allowusers" { $1=""; sub(/^ /, ""); print; exit }' <<< "${effective}")
+        [[ "${got,,}" == "${ALLOW_USERS,,}" ]] || return 1
+    fi
+}
+
+# 0 when the on-disk sshd config already matches what --harden-ssh would write.
+ssh_config_is_current() {
+    local root_login="$1" src="$2" drop00="$3" drop01="$4"
+    local expected00="" expected01="" main_new="" same=1
+    expected00=$(mktemp)
+    expected01=$(mktemp)
+    awk -v root="${root_login}" '
+        /^PermitRootLogin[[:space:]]/ { print "PermitRootLogin " root; next }
+        { print }
+    ' "${src}" > "${expected00}"
+    render_ssh_pass2 > "${expected01}"
+    if [[ ! -f "${drop00}" ]] || ! cmp -s "${expected00}" "${drop00}"; then
+        same=0
+    fi
+    if [[ ! -f "${drop01}" ]] || ! cmp -s "${expected01}" "${drop01}"; then
+        same=0
+    elif [[ "$(stat -c %a "${drop01}")" != "600" ]]; then
+        same=0
+    fi
+    if [[ "${same}" == "1" && -f /etc/ssh/sshd_config ]]; then
+        main_new=$(mktemp)
+        cp -a /etc/ssh/sshd_config "${main_new}"
+        rewrite_sshd_main "${main_new}" "${root_login}"
+        if ! cmp -s /etc/ssh/sshd_config "${main_new}"; then
+            same=0
+        fi
+        rm -f "${main_new}"
+    fi
+    if [[ -f /etc/ssh/sshd_config.d/99-cs-server.conf ]] &&
+        grep -q 'Managed by ops/bootstrap-vps.sh' /etc/ssh/sshd_config.d/99-cs-server.conf; then
+        same=0
+    fi
+    if [[ -f /etc/ssh/sshd_config.d/01-hardening-pass2.conf ]]; then
+        same=0
+    fi
+    rm -f "${expected00}" "${expected01}"
+    [[ "${same}" == "1" ]]
+}
+
+abort_ssh_change() {
+    local backup="$1" message="$2"
+    if [[ "${SSH_REVERT_ARMED:-0}" == "1" ]]; then
+        systemctl stop "${SSH_REVERT_UNIT}.timer" >/dev/null 2>&1 || true
+        SSH_REVERT_ARMED=0
+    fi
+    restore_ssh_backup "${backup}"
+    error "${message}"
+}
+
+start_ssh_revert_timer() {
+    local backup="$1" script=""
+    command -v systemd-run >/dev/null 2>&1 || return 1
+    script=$(ops_file ssh-revert.sh)
+    install -d -m 755 /usr/local/lib/cs-server
+    install -m 755 "${script}" /usr/local/lib/cs-server/ssh-revert.sh
+    systemctl stop "${SSH_REVERT_UNIT}.timer" >/dev/null 2>&1 || true
+    systemctl reset-failed "${SSH_REVERT_UNIT}.timer" >/dev/null 2>&1 || true
+    systemd-run --quiet --unit="${SSH_REVERT_UNIT}" --on-active="${SSH_REVERT_AFTER}" \
+        --timer-property=AccuracySec=1s \
+        /usr/local/lib/cs-server/ssh-revert.sh "${backup}" || return 1
+    SSH_REVERT_ARMED=1
+}
+
+stop_ssh_revert_timer() {
+    if systemctl stop "${SSH_REVERT_UNIT}.timer" >/dev/null 2>&1; then
+        ok "sshd revert timer stopped"
+        return 0
+    fi
+    info "no sshd revert timer running"
+}
+
+confirm_ssh() {
+    local tmp="" dest="/etc/ssh/sshd_config.d/01-cs-hardening.conf"
+    resolve_allow_users
+    if [[ -n "${ALLOW_USERS}" ]]; then
+        check_allow_users
+    fi
+    if [[ "${DRY_RUN}" == "1" ]]; then
+        info "SSH: would stop ${SSH_REVERT_UNIT}.timer if ${dest} matches"
+        if [[ -n "${ALLOW_USERS}" ]]; then
+            info "SSH: AllowUsers ${ALLOW_USERS}"
+        else
+            info "SSH: no AllowUsers line"
+        fi
+        info "Dry run: nothing was changed"
+        return 0
+    fi
+    tmp=$(mktemp)
+    render_ssh_pass2 > "${tmp}"
+    if [[ ! -f "${dest}" ]] || ! cmp -s "${tmp}" "${dest}"; then
+        rm -f "${tmp}"
+        error "--confirm-ssh: ${dest} does not match this AllowUsers list. The revert timer was left running."
+    fi
+    rm -f "${tmp}"
+    stop_ssh_revert_timer
+}
+
 # --harden-ssh only. The ordinary bootstrap never calls this.
 # Password login is turned off only after a key is confirmed, and sshd is
 # reloaded, not restarted. Root key login stays unless --nopasswd-sudo was
-# passed and that sudo actually works.
+# passed and that sudo actually works. The 01- drop-in does not change
+# login methods, the SSH port, or the firewall. A timer restores the
+# previous sshd config unless --confirm-ssh stops it.
 harden_ssh() {
-    local home="" auth="" root_login="prohibit-password" src="" drop="" bin="" backup=""
+    local home="" auth="" root_login="prohibit-password" src="" drop="" drop01="" bin="" backup="" prev_port="" root_keys=""
     if [[ "${NOPASSWD_SUDO}" == "1" ]]; then
         root_login="no"
     fi
@@ -878,12 +1173,17 @@ harden_ssh() {
     fi
     home=$(deploy_home)
     auth="${home}/.ssh/authorized_keys"
+    root_keys=$(root_authorized_keys)
     if [[ "${root_login}" == "no" ]]; then
         if ! authorized_keys_ok "${auth}"; then
             error "${DEPLOY_USER} has no valid authorized key at ${auth}. --nopasswd-sudo turns root SSH off, so this key has to work first. Nothing was changed."
         fi
-    elif ! authorized_keys_ok "${auth}" && ! authorized_keys_ok /root/.ssh/authorized_keys; then
+    elif ! authorized_keys_ok "${auth}" && ! authorized_keys_ok "${root_keys}"; then
         error "No valid authorized key for ${DEPLOY_USER} (${auth}) or for root. Password login was not changed."
+    fi
+    resolve_allow_users
+    if [[ -n "${ALLOW_USERS}" ]]; then
+        check_allow_users
     fi
     if [[ "${DRY_RUN}" == "1" ]]; then
         if [[ "${root_login}" == "no" ]]; then
@@ -891,7 +1191,15 @@ harden_ssh() {
         else
             info "SSH: would write /etc/ssh/sshd_config.d/00-cs-server.conf (passwords off, root login by key only)"
         fi
+        info "SSH: would write /etc/ssh/sshd_config.d/01-cs-hardening.conf (verbose log, SHA-1 MACs removed)"
+        if [[ -n "${ALLOW_USERS}" ]]; then
+            info "SSH: AllowUsers ${ALLOW_USERS}"
+        else
+            info "SSH: no AllowUsers line (pass --allow-users, or add a key for both root and ${DEPLOY_USER})"
+        fi
         info "SSH: would run sshd -t and reload sshd, not restart it"
+        info "SSH: a ${SSH_REVERT_AFTER} timer (${SSH_REVERT_UNIT}.timer) restores the previous sshd config unless --confirm-ssh is run from a new session"
+        info "SSH: login methods change only in the 00- drop-in. The SSH port and the firewall stay as they are"
         info "Dry run: nothing was changed"
         exit 0
     fi
@@ -903,9 +1211,16 @@ harden_ssh() {
             error "NOPASSWD sudo for ${DEPLOY_USER} did not work. Root SSH login was left unchanged."
         fi
     fi
-    backup=$(backup_ssh_dir)
     src=$(ops_file ssh/00-cs-server.conf)
     drop=/etc/ssh/sshd_config.d/00-cs-server.conf
+    drop01=/etc/ssh/sshd_config.d/01-cs-hardening.conf
+    if ssh_config_is_current "${root_login}" "${src}" "${drop}" "${drop01}"; then
+        info "sshd drop-ins already match; not reloading and not starting a revert timer"
+        return 0
+    fi
+    backup=$(backup_ssh_dir)
+    prev_port=$(ssh_listen_port "${bin}")
+    SSH_REVERT_ARMED=0
     mkdir -p /etc/ssh/sshd_config.d
     chmod 755 /etc/ssh/sshd_config.d
     if [[ -f /etc/ssh/sshd_config ]]; then
@@ -916,31 +1231,51 @@ harden_ssh() {
         { print }
     ' "${src}" > "${drop}"
     chmod 644 "${drop}"
+    render_ssh_pass2 > "${drop01}"
+    chmod 600 "${drop01}"
     # 99-cs-server.conf sorts with provider files such as 99-ctrl.conf, and
     # sshd keeps the first value, so that older name never applied. Drop it
-    # when it is the file this script used to write.
+    # when it is the file this script used to write. 01-hardening-pass2.conf
+    # is the same drop-in from the hand-run pass; the timer puts it back if
+    # this session is not confirmed.
     if [[ -f /etc/ssh/sshd_config.d/99-cs-server.conf ]] &&
         grep -q 'Managed by ops/bootstrap-vps.sh' /etc/ssh/sshd_config.d/99-cs-server.conf; then
         rm -f /etc/ssh/sshd_config.d/99-cs-server.conf
     fi
+    if [[ -f /etc/ssh/sshd_config.d/01-hardening-pass2.conf ]]; then
+        rm -f /etc/ssh/sshd_config.d/01-hardening-pass2.conf
+        info "SSH: removed 01-hardening-pass2.conf (replaced by 01-cs-hardening.conf)"
+    fi
     if ! "${bin}" -t; then
-        restore_ssh_backup "${backup}"
-        error "sshd -t rejected the drop-in. The previous sshd config was restored and sshd was not reloaded."
+        abort_ssh_change "${backup}" "sshd -t rejected the drop-in. The previous sshd config was restored and sshd was not reloaded."
     fi
     if ! sshd_effective_ok "${bin}" "${root_login}"; then
-        restore_ssh_backup "${backup}"
-        error "sshd -T does not show the hardened settings (a directive before Include wins, or sshd_config.d is not included). The previous config was restored and sshd was not reloaded."
+        abort_ssh_change "${backup}" "sshd -T does not show the hardened settings (a directive before Include wins, or sshd_config.d is not included). The previous config was restored and sshd was not reloaded."
+    fi
+    if ! sshd_pass2_ok "${bin}" "${prev_port}"; then
+        abort_ssh_change "${backup}" "sshd -T does not show the pass-2 settings (log level, MACs, AllowUsers, or the SSH port). The previous config was restored and sshd was not reloaded."
+    fi
+    if ! start_ssh_revert_timer "${backup}"; then
+        abort_ssh_change "${backup}" "Could not start the sshd revert timer. The previous config was restored and sshd was not reloaded."
     fi
     if ! reload_sshd; then
-        restore_ssh_backup "${backup}"
-        error "sshd reload failed. The previous config was restored and sshd was not restarted."
+        abort_ssh_change "${backup}" "sshd reload failed. The previous config was restored and sshd was not restarted."
     fi
     if [[ "${root_login}" == "no" ]]; then
         ok "sshd: password login off, root login off (${DEPLOY_USER} has NOPASSWD sudo)"
     else
         ok "sshd: password login off, root login by key only"
     fi
+    if [[ -n "${ALLOW_USERS}" ]]; then
+        ok "sshd: AllowUsers ${ALLOW_USERS}"
+    fi
     info "Rollback copy: ${backup}"
+    if [[ -n "${ALLOW_USERS}" ]]; then
+        info "Open a new SSH session, then run: sudo bash ops/bootstrap-vps.sh --confirm-ssh --allow-users \"${ALLOW_USERS}\""
+    else
+        info "Open a new SSH session, then run: sudo bash ops/bootstrap-vps.sh --confirm-ssh"
+    fi
+    info "If you do nothing, ${SSH_REVERT_UNIT}.timer restores the previous sshd config in ${SSH_REVERT_AFTER}."
 }
 
 restore_host_keys() {
@@ -1017,6 +1352,10 @@ ensure_curl() {
 
 install_packages() {
     export DEBIAN_FRONTEND=noninteractive
+    # needrestart is in PACKAGES. List-only mode is installed first; these
+    # variables cover the gap so apt does not restart a game unit.
+    export NEEDRESTART_MODE=l
+    export NEEDRESTART_SUSPEND=1
     apt-get update
     apt-get install -y "${PACKAGES[@]}"
     ok "Packages installed"
@@ -1121,6 +1460,226 @@ install_sysctl() {
         ok "Sysctl hardening applied (/etc/sysctl.d/60-cs-server.conf and 61-cs-hardening.conf)"
     else
         warn "Could not apply every sysctl now. /etc/sysctl.d/61-cs-hardening.conf is installed for the next boot."
+    fi
+    src=$(ops_file sysctl/62-cs-hardening-extra.conf)
+    if managed_install "${src}" /etc/sysctl.d/62-cs-hardening-extra.conf 644; then
+        if sysctl -p /etc/sysctl.d/62-cs-hardening-extra.conf >/dev/null; then
+            ok "Sysctl pass 2 applied (/etc/sysctl.d/62-cs-hardening-extra.conf)"
+        else
+            warn "Could not apply every pass-2 sysctl now. /etc/sysctl.d/62-cs-hardening-extra.conf is installed for the next boot."
+        fi
+    else
+        ok "Sysctl pass 2 already installed (/etc/sysctl.d/62-cs-hardening-extra.conf)"
+    fi
+    retire_same_file /etc/sysctl.d/95-hardening-pass2.conf "${src}"
+}
+
+# 0 when dest was written, 1 when content and mode already matched.
+managed_install() {
+    local src="$1" dest="$2" mode="$3" cur=""
+    [[ -f "${src}" ]] || error "Missing ${src}"
+    if [[ -f "${dest}" ]] && cmp -s "${src}" "${dest}"; then
+        cur=$(stat -c %a "${dest}")
+        if [[ "${cur}" == "${mode}" ]]; then
+            return 1
+        fi
+    fi
+    install -D -m "${mode}" "${src}" "${dest}"
+    return 0
+}
+
+# Drop a hand-installed pass-2 file when it is byte-identical to the repo
+# copy. A different file is left in place and named in a warning.
+retire_same_file() {
+    local old="$1" src="$2"
+    [[ -f "${old}" ]] || return 0
+    if cmp -s "${src}" "${old}"; then
+        rm -f "${old}"
+        ok "Removed duplicate ${old}"
+        return 0
+    fi
+    warn "Left ${old} in place; it differs from the repo copy"
+}
+
+install_needrestart_files() {
+    local src="" wrote=0
+    src=$(ops_file needrestart/50-list-only.conf)
+    if managed_install "${src}" /etc/needrestart/conf.d/50-list-only.conf 644; then
+        wrote=1
+    fi
+    src=$(ops_file needrestart-reboot-flag)
+    if managed_install "${src}" /usr/local/sbin/needrestart-reboot-flag 755; then
+        wrote=1
+    fi
+    src=$(ops_file apt/99zz-reboot-flag)
+    if managed_install "${src}" /etc/apt/apt.conf.d/99zz-reboot-flag 644; then
+        wrote=1
+    fi
+    if [[ "${wrote}" == "1" ]]; then
+        ok "needrestart stays list-only, and stale systemd libraries set reboot-required"
+    else
+        ok "needrestart hooks already installed"
+    fi
+}
+
+install_modprobe() {
+    local src="" dest="/etc/modprobe.d/cs-server.conf"
+    src=$(ops_file modprobe/cs-server.conf)
+    if managed_install "${src}" "${dest}" 644; then
+        ok "Module blacklist installed (${dest})"
+    else
+        ok "Module blacklist already installed"
+    fi
+    retire_same_file /etc/modprobe.d/hardening-pass2.conf "${src}"
+}
+
+render_audit_rules() {
+    local base="${1:-}" p="" dir="" rel="" home_dir="" root_ssh=""
+    local nullglob_was=0
+    printf '%s\n' "## Managed by ops/bootstrap-vps.sh. Rollback: delete, then augenrules --load"
+    for p in /etc/passwd /etc/shadow /etc/group /etc/gshadow; do
+        printf '%s\n' "-w ${p} -p wa -k identity"
+    done
+    for p in /etc/sudoers /etc/sudoers.d; do
+        if [[ -e "${base}${p}" ]]; then
+            printf '%s\n' "-w ${p} -p wa -k sudoers"
+        fi
+    done
+    printf '%s\n' "-w /etc/ssh/sshd_config -p wa -k sshd"
+    if [[ -e "${base}/etc/ssh/sshd_config.d" ]]; then
+        printf '%s\n' "-w /etc/ssh/sshd_config.d -p wa -k sshd"
+    fi
+    if [[ -n "${base}" ]]; then
+        root_ssh="${base}/root/.ssh"
+        home_dir="${base}/home"
+    else
+        root_ssh="/root/.ssh"
+        home_dir="/home"
+    fi
+    if [[ -d "${root_ssh}" ]]; then
+        printf '%s\n' "-w /root/.ssh -p wa -k ssh_keys"
+    fi
+    if shopt -q nullglob; then
+        nullglob_was=1
+    fi
+    shopt -s nullglob
+    for dir in "${home_dir}/"*/.ssh; do
+        [[ -d "${dir}" ]] || continue
+        if [[ -n "${base}" ]]; then
+            rel="${dir#"${base}"}"
+        else
+            rel="${dir}"
+        fi
+        printf '%s\n' "-w ${rel} -p wa -k ssh_keys"
+    done
+    if [[ "${nullglob_was}" != "1" ]]; then
+        shopt -u nullglob
+    fi
+    for p in /etc/nftables.conf /etc/nftables.d; do
+        if [[ -e "${base}${p}" ]]; then
+            printf '%s\n' "-w ${p} -p wa -k firewall"
+        fi
+    done
+    for p in /etc/crontab /etc/cron.d /etc/systemd/system /etc/sysctl.d /etc/modprobe.d; do
+        if [[ -e "${base}${p}" ]]; then
+            printf '%s\n' "-w ${p} -p wa -k config"
+        fi
+    done
+    printf '%s\n' "-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules"
+}
+
+install_audit() {
+    local tmp="" dest="/etc/audit/rules.d/50-cs-hardening.rules" conf="/etc/audit/auditd.conf" legacy="/etc/audit/rules.d/50-hardening-pass2.rules"
+    if ! command -v augenrules >/dev/null 2>&1; then
+        warn "auditd is not installed; rules were not loaded"
+        return 0
+    fi
+    tmp=$(mktemp)
+    render_audit_rules > "${tmp}"
+    if [[ -f "${dest}" ]] && cmp -s "${tmp}" "${dest}"; then
+        rm -f "${tmp}"
+        ok "audit rules already installed"
+    else
+        install -D -m 640 "${tmp}" "${dest}"
+        rm -f "${tmp}"
+        if [[ -f "${conf}" ]]; then
+            sed -i \
+                -e 's/^max_log_file = .*/max_log_file = 8/' \
+                -e 's/^num_logs = .*/num_logs = 5/' \
+                "${conf}"
+        fi
+        systemctl enable --now auditd >/dev/null 2>&1 || warn "could not enable auditd"
+        augenrules --load >/dev/null 2>&1 || warn "augenrules --load failed; check auditctl -l"
+        ok "auditd rules installed (${dest})"
+    fi
+    if [[ -f "${legacy}" ]] && grep -q 'Managed by harden-extra.sh' "${legacy}"; then
+        rm -f "${legacy}"
+        augenrules --load >/dev/null 2>&1 || true
+        ok "Removed duplicate audit rules ${legacy}"
+    fi
+}
+
+fix_mode() {
+    local mode="$1" path="$2" log="$3" cur=""
+    [[ -e "${path}" ]] || return 0
+    cur=$(stat -c %a "${path}")
+    [[ "${cur}" == "${mode}" ]] && return 0
+    if [[ -n "${log}" ]]; then
+        printf '%s %s\n' "${cur}" "${path}" >> "${log}"
+    fi
+    chmod "${mode}" "${path}"
+    info "chmod ${mode} ${path} (was ${cur})"
+}
+
+# base is empty on a real host. Tests pass a scratch directory and set
+# CS_DEPLOY_HOME under it. CS_HARDEN_PRIVATE_FILES is an optional space-
+# separated list of absolute paths to chmod 600.
+install_perms() {
+    local base="${1:-}" log="" home="" envf="" p=""
+    local -a extras=()
+    local nullglob_was=0
+    if [[ -n "${base}" ]]; then
+        log="${base}/perms-before.txt"
+    else
+        log="/root/cs-server-perms-$(date -u +%Y%m%dT%H%M%SZ).txt"
+    fi
+    fix_mode 600 "${base}/etc/crontab" "${log}"
+    fix_mode 600 "${base}/etc/ssh/sshd_config" "${log}"
+    fix_mode 750 "${base}/etc/sudoers.d" "${log}"
+    fix_mode 700 "${base}/root" "${log}"
+    fix_mode 700 "${base}/root/.ssh" "${log}"
+    fix_mode 600 "${base}/root/.ssh/authorized_keys" "${log}"
+    home=$(deploy_home)
+    if [[ -d "${home}/.config/cs-server" ]]; then
+        fix_mode 700 "${home}/.config/cs-server" "${log}"
+        if shopt -q nullglob; then
+            nullglob_was=1
+        fi
+        shopt -s nullglob
+        for envf in "${home}/.config/cs-server/"*.env; do
+            fix_mode 600 "${envf}" "${log}"
+        done
+        if [[ "${nullglob_was}" != "1" ]]; then
+            shopt -u nullglob
+        fi
+    fi
+    if [[ -n "${CS_HARDEN_PRIVATE_FILES:-}" ]]; then
+        read -r -a extras <<< "${CS_HARDEN_PRIVATE_FILES}"
+        for p in "${extras[@]}"; do
+            if [[ "${p}" != /* ]]; then
+                error "CS_HARDEN_PRIVATE_FILES entries must be absolute paths"
+            fi
+            if [[ -n "${base}" && "${p}" != "${base}/"* ]]; then
+                error "CS_HARDEN_PRIVATE_FILES must stay under the test root"
+            fi
+            if [[ -e "${p}" && ! -f "${p}" ]]; then
+                error "CS_HARDEN_PRIVATE_FILES is not a file: ${p}"
+            fi
+            fix_mode 600 "${p}" "${log}"
+        done
+    fi
+    if [[ -f "${log}" ]]; then
+        chmod 600 "${log}"
     fi
 }
 
@@ -1766,29 +2325,105 @@ run_installer() {
     install_update
 }
 
-# Tests write the jail files into a scratch directory and stop. A normal run
-# never sets CS_BOOTSTRAP_CALL. Both variables are required, and the directory
-# must not be under /etc, so a leaked variable cannot skip the rest of a
-# real bootstrap or write over the live jails.
-if [[ -n "${CS_BOOTSTRAP_CALL:-}" ]]; then
-    if [[ "${CS_BOOTSTRAP_CALL}" != "install_fail2ban_jails" || -z "${CS_FAIL2BAN_DIR:-}" ]]; then
-        error "CS_BOOTSTRAP_CALL is only for tests (install_fail2ban_jails with CS_FAIL2BAN_DIR)"
-    fi
-    case "${CS_FAIL2BAN_DIR}" in
-        /etc | /etc/*) error "CS_FAIL2BAN_DIR must not be under /etc" ;;
+# Test hooks. A normal run never sets CS_BOOTSTRAP_CALL. Paths must be
+# absolute and must not point at the host's /etc, /root, /usr or /home, so a
+# leaked variable cannot skip the rest of a real bootstrap or write over the
+# live files.
+refuse_host_tree() {
+    local path="$1" label="$2"
+    case "${path}" in
+        / | /etc | /etc/* | /root | /root/* | /usr | /usr/* | /home | /home/*)
+            error "${label} must not be a host path"
+            ;;
         /*) ;;
-        *) error "CS_FAIL2BAN_DIR must be an absolute path" ;;
+        *) error "${label} must be an absolute path" ;;
     esac
-    if [[ -n "${CS_SSH_PORT:-}" ]]; then
-        valid_port CS_SSH_PORT "${CS_SSH_PORT}" 1
-        SSH_PORT="${CS_SSH_PORT}"
-    fi
-    install_fail2ban_jails "${CS_FAIL2BAN_DIR}"
-    exit 0
+    [[ -d "${path}" ]] || error "${label} is not a directory"
+}
+
+if [[ -n "${CS_BOOTSTRAP_CALL:-}" ]]; then
+    case "${CS_BOOTSTRAP_CALL}" in
+        install_fail2ban_jails)
+            if [[ -z "${CS_FAIL2BAN_DIR:-}" ]]; then
+                error "CS_BOOTSTRAP_CALL is only for tests (install_fail2ban_jails with CS_FAIL2BAN_DIR)"
+            fi
+            case "${CS_FAIL2BAN_DIR}" in
+                /etc | /etc/*) error "CS_FAIL2BAN_DIR must not be under /etc" ;;
+                /*) ;;
+                *) error "CS_FAIL2BAN_DIR must be an absolute path" ;;
+            esac
+            if [[ -n "${CS_SSH_PORT:-}" ]]; then
+                valid_port CS_SSH_PORT "${CS_SSH_PORT}" 1
+                SSH_PORT="${CS_SSH_PORT}"
+            fi
+            install_fail2ban_jails "${CS_FAIL2BAN_DIR}"
+            exit 0
+            ;;
+        check_allow_users)
+            ALLOW_USERS="${CS_ALLOW_USERS:-}"
+            ALLOW_USERS_EXPLICIT=1
+            [[ -n "${CS_DEPLOY_USER:-}" ]] && DEPLOY_USER="${CS_DEPLOY_USER}"
+            DRY_RUN="${CS_BOOTSTRAP_DRY_RUN:-0}"
+            check_allow_users
+            printf 'ok %s\n' "${ALLOW_USERS}"
+            exit 0
+            ;;
+        resolve_allow_users)
+            ALLOW_USERS=""
+            ALLOW_USERS_EXPLICIT=0
+            [[ -n "${CS_DEPLOY_USER:-}" ]] && DEPLOY_USER="${CS_DEPLOY_USER}"
+            resolve_allow_users
+            printf '%s\n' "${ALLOW_USERS}"
+            exit 0
+            ;;
+        render_ssh_pass2)
+            ALLOW_USERS="${CS_ALLOW_USERS:-}"
+            render_ssh_pass2
+            exit 0
+            ;;
+        install_perms)
+            [[ -n "${CS_PERMS_ROOT:-}" ]] || error "install_perms tests require CS_PERMS_ROOT"
+            refuse_host_tree "${CS_PERMS_ROOT}" "CS_PERMS_ROOT"
+            [[ -n "${CS_DEPLOY_HOME:-}" ]] || error "install_perms tests require CS_DEPLOY_HOME"
+            [[ "${CS_DEPLOY_HOME}" == "${CS_PERMS_ROOT}/"* ]] ||
+                error "CS_DEPLOY_HOME must be under CS_PERMS_ROOT"
+            [[ -n "${CS_DEPLOY_USER:-}" ]] && DEPLOY_USER="${CS_DEPLOY_USER}"
+            install_perms "${CS_PERMS_ROOT}"
+            exit 0
+            ;;
+        render_audit_rules)
+            [[ -n "${CS_AUDIT_ROOT:-}" ]] || error "render_audit_rules tests require CS_AUDIT_ROOT"
+            refuse_host_tree "${CS_AUDIT_ROOT}" "CS_AUDIT_ROOT"
+            render_audit_rules "${CS_AUDIT_ROOT}"
+            exit 0
+            ;;
+        retire_same_file)
+            [[ -n "${CS_RETIRE_ROOT:-}" ]] || error "retire_same_file tests require CS_RETIRE_ROOT"
+            refuse_host_tree "${CS_RETIRE_ROOT}" "CS_RETIRE_ROOT"
+            [[ -n "${CS_RETIRE_OLD:-}" && -n "${CS_RETIRE_SRC:-}" ]] ||
+                error "retire_same_file tests require both paths"
+            [[ "${CS_RETIRE_OLD}" == "${CS_RETIRE_ROOT}/"* ]] ||
+                error "old path must be under CS_RETIRE_ROOT"
+            [[ "${CS_RETIRE_SRC}" == "${CS_RETIRE_ROOT}/"* ]] ||
+                error "src path must be under CS_RETIRE_ROOT"
+            retire_same_file "${CS_RETIRE_OLD}" "${CS_RETIRE_SRC}"
+            exit 0
+            ;;
+        *)
+            error "CS_BOOTSTRAP_CALL is only for tests"
+            ;;
+    esac
 fi
 
 parse_args "$@"
 validate
+if [[ "${CONFIRM_SSH}" == "1" ]]; then
+    if [[ "${DRY_RUN}" != "1" ]]; then
+        require_root
+    fi
+    confirm_ssh
+    exit 0
+fi
 if [[ "${RESTART_ONLY}" == "1" ]]; then
     if [[ "${DRY_RUN}" == "1" ]]; then
         if [[ "${CS_RESTART}" == "1" ]]; then
@@ -1841,6 +2476,8 @@ info "From a second terminal, confirm a key login: ssh ${DEPLOY_USER}@<this-host
 info "Root key login is the admin path when ${DEPLOY_USER}'s password is locked."
 info "After that login works: sudo bash ops/bootstrap-vps.sh --harden-ssh"
 info "That turns password login off and leaves root key login on. Add --nopasswd-sudo only if ${DEPLOY_USER} should be the admin and root SSH should be turned off."
+info "It reloads sshd and starts a ${SSH_REVERT_AFTER} revert timer. From a new session: sudo bash ops/bootstrap-vps.sh --confirm-ssh"
+install_needrestart_files
 install_packages
 recheck_engine_version
 configure_access
@@ -1851,6 +2488,8 @@ add_swap_if_small
 relax_userns
 configure_upgrades
 install_sysctl
+install_modprobe
+install_audit
 install_journald
 install_ssh_oom
 install_admin_kit
@@ -1861,3 +2500,4 @@ apply_firewall
 enable_linger_user
 enable_network_online
 run_installer
+install_perms

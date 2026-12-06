@@ -33,7 +33,7 @@ jobs:
         with:
           version: v0.11.0
           scandir: .
-          additional_files: entrypoint.sh install.sh ops/cs-server ops/cs ops/cs-reboot-if-idle ops/cs-server-offsite ops/cs-restore-test ops/cs-server-update
+          additional_files: entrypoint.sh install.sh ops/cs-server ops/cs ops/cs-reboot-if-idle ops/cs-server-offsite ops/cs-restore-test ops/cs-server-update ops/needrestart-reboot-flag
 
       - name: Run script tests
         run: |

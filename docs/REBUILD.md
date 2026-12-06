@@ -18,7 +18,9 @@ curl -fsSL https://raw.githubusercontent.com/KevinTCoughlin/cs-server/main/ops/b
 That creates the deploy user (`cs` unless `--user` says otherwise), installs
 Podman on Debian 13, fail2ban's sshd jail (1h bans that grow to a week,
 nftables, the systemd journal), unattended-upgrades that do not
-reboot on their own, sysctl (`vm.swappiness=10` and the hardening file),
+reboot on their own, sysctl (`vm.swappiness=10`, `61-cs-hardening.conf`,
+and `62-cs-hardening-extra.conf`), a module blacklist, list-only
+needrestart, and auditd, plus
 journald limits, an sshd OOM score of -900, the `cs` admin helper and the
 login banner, the player-aware reboot timer, the nftables rules, and then
 runs `install.sh` as that user. The Quadlet image is pinned to the digest of
@@ -42,8 +44,18 @@ After a second terminal can log in with a key:
 sudo bash ops/bootstrap-vps.sh --harden-ssh
 ```
 
-Password login turns off. Root key login stays. Add `--nopasswd-sudo` only
-when the deploy user should be the admin and root SSH should turn off.
+Password login turns off. Root key login stays. The same step writes
+`sshd_config.d/01-cs-hardening.conf` and starts `cs-ssh-revert.timer`, which
+puts the previous sshd config back after 5 minutes. From a new session
+before that:
+
+```bash
+sudo bash ops/bootstrap-vps.sh --confirm-ssh
+```
+
+Pass the same `--allow-users` list on both commands when you set one. Add
+`--nopasswd-sudo` only when the deploy user should be the admin and root
+SSH should turn off.
 
 If `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` shows a provider
 template comment (`nerdvm.com`), pass `--regenerate-host-keys` once. Clients
