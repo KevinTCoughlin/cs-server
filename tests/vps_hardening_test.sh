@@ -488,6 +488,345 @@ jail_output=$(CS_BOOTSTRAP_CALL=nope \
 [[ "${jail_status}" -ne 0 ]] || fail "hook accepted an unknown call: ${jail_output}"
 assert_contains "hook rejects an unknown call" "${jail_output}" "only for tests"
 
+# --- Hardening pass 2 -------------------------------------------------------
+
+bash -n "${ROOT}/ops/bootstrap-vps.sh"
+bash -n "${ROOT}/ops/needrestart-reboot-flag"
+bash -n "${ROOT}/ops/ssh-revert.sh"
+if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck -S warning \
+        "${ROOT}/ops/needrestart-reboot-flag" \
+        "${ROOT}/ops/ssh-revert.sh" \
+        "${ROOT}/ops/bootstrap-vps.sh"
+fi
+
+extra=$(cat "${ROOT}/ops/sysctl/62-cs-hardening-extra.conf")
+assert_contains "pass 2 ignores broadcast icmp" "${extra}" "net.ipv4.icmp_echo_ignore_broadcasts = 1"
+assert_contains "pass 2 sets protected fifos" "${extra}" "fs.protected_fifos = 2"
+assert_contains "pass 2 restricts kernel pointers" "${extra}" "kernel.kptr_restrict = 2"
+assert_contains "pass 2 restricts dmesg" "${extra}" "kernel.dmesg_restrict = 1"
+assert_contains "pass 2 disables unprivileged bpf" "${extra}" "kernel.unprivileged_bpf_disabled = 2"
+assert_contains "pass 2 sets default rp_filter" "${extra}" "net.ipv4.conf.default.rp_filter = 1"
+assert_contains "sysrq stays commented" "${extra}" "#kernel.sysrq = 0"
+assert_contains "martian logging stays commented" "${extra}" "#net.ipv4.conf.all.log_martians = 1"
+assert_contains "default martian logging stays commented" "${extra}" "#net.ipv4.conf.default.log_martians = 1"
+if grep -Eq '^[[:space:]]*[^#].*(sysrq|log_martians|accept_ra|user.max_user_namespaces)' \
+    "${ROOT}/ops/sysctl/62-cs-hardening-extra.conf"; then
+    fail "pass 2 sysctl enables sysrq, martians, accept_ra, or user namespaces"
+fi
+assert_contains "swappiness file records the live filename" \
+    "$(cat "${ROOT}/ops/sysctl/60-cs-server.conf")" "60-game-host.conf"
+assert_contains "61 points at the commented settings" \
+    "$(cat "${ROOT}/ops/sysctl/61-cs-hardening.conf")" "62-cs-hardening-extra.conf"
+
+mods=$(cat "${ROOT}/ops/modprobe/cs-server.conf")
+for banned in dccp sctp rds tipc usb-storage firewire-core cramfs udf; do
+    assert_contains "blacklist ${banned}" "${mods}" "install ${banned} /bin/false"
+done
+for needed in overlay tun veth bridge nft_tables br_netfilter; do
+    assert_not_contains "blacklist leaves ${needed} loadable" "${mods}" "install ${needed} "
+done
+
+nr=$(cat "${ROOT}/ops/needrestart/50-list-only.conf")
+assert_contains "needrestart only lists" "${nr}" "\$nrconf{restart} = 'l';"
+assert_contains "needrestart skips kernel hints" "${nr}" "\$nrconf{kernelhints} = 0;"
+hook=$(cat "${ROOT}/ops/apt/99zz-reboot-flag")
+assert_contains "apt hook runs the flag script" "${hook}" "/usr/local/sbin/needrestart-reboot-flag"
+assert_contains "apt hook cannot fail the install" "${hook}" "|| true"
+
+pass2=$(cat "${ROOT}/ops/ssh/01-cs-hardening.conf.in")
+assert_contains "pass 2 raises the log level" "${pass2}" "LogLevel VERBOSE"
+assert_contains "pass 2 turns tcp keepalive off" "${pass2}" "TCPKeepAlive no"
+assert_contains "pass 2 blocks user environment" "${pass2}" "PermitUserEnvironment no"
+assert_contains "pass 2 has an AllowUsers placeholder" "${pass2}" "AllowUsers __ALLOW_USERS__"
+assert_contains "pass 2 keeps sha2 etm macs" "${pass2}" "hmac-sha2-512-etm@openssh.com"
+if grep -Eq '^(Port|PasswordAuthentication|PermitRootLogin|KbdInteractiveAuthentication|PubkeyAuthentication)[[:space:]]' \
+    "${ROOT}/ops/ssh/01-cs-hardening.conf.in"; then
+    fail "pass 2 sshd drop-in changes login methods or the port"
+fi
+if grep -q 'hmac-sha1' "${ROOT}/ops/ssh/01-cs-hardening.conf.in"; then
+    fail "pass 2 sshd drop-in keeps a sha1 mac"
+fi
+
+assert_contains "bootstrap installs the pass 2 sysctl" "${boot}" "sysctl/62-cs-hardening-extra.conf"
+assert_contains "bootstrap installs the module blacklist" "${boot}" "modprobe/cs-server.conf"
+assert_contains "bootstrap installs the needrestart conf" "${boot}" "needrestart/50-list-only.conf"
+assert_contains "bootstrap installs the reboot-flag script" "${boot}" "needrestart-reboot-flag"
+assert_contains "bootstrap installs the apt hook" "${boot}" "apt/99zz-reboot-flag"
+assert_contains "bootstrap renders the pass 2 drop-in" "${boot}" "ssh/01-cs-hardening.conf.in"
+assert_contains "bootstrap arms the revert timer" "${boot}" "cs-ssh-revert"
+assert_contains "needrestart files are installed before packages" "${boot}" "install_needrestart_files"
+
+rendered=$(CS_BOOTSTRAP_CALL=render_ssh_pass2 CS_ALLOW_USERS="root cs" \
+    bash "${ROOT}/ops/bootstrap-vps.sh")
+assert_contains "rendered AllowUsers" "${rendered}" "AllowUsers root cs"
+assert_not_contains "placeholder is filled" "${rendered}" "__ALLOW_USERS__"
+plain=$(CS_BOOTSTRAP_CALL=render_ssh_pass2 bash "${ROOT}/ops/bootstrap-vps.sh")
+if grep -q '^AllowUsers ' <<< "${plain}"; then
+    fail "omitted AllowUsers drops the line: ${plain}"
+fi
+assert_contains "omitted AllowUsers keeps the log level" "${plain}" "LogLevel VERBOSE"
+
+hook_boot() {
+    set +e
+    hook_out=$(env -i PATH="${PATH}" "$@" bash "${ROOT}/ops/bootstrap-vps.sh" 2>&1)
+    hook_status=$?
+    set -e
+}
+
+hook_boot SUDO_USER=cs CS_ALLOW_USERS="root" CS_BOOTSTRAP_CALL=check_allow_users
+[[ "${hook_status}" -ne 0 ]] || fail "list without the invoking user succeeded: ${hook_out}"
+assert_contains "invoking user is required" "${hook_out}" "AllowUsers must include the user running this (cs)"
+
+hook_boot SUDO_USER=root CS_ALLOW_USERS="root nosuchuserzz" CS_BOOTSTRAP_CALL=check_allow_users
+[[ "${hook_status}" -ne 0 ]] || fail "missing user succeeded: ${hook_out}"
+assert_contains "missing user is refused" "${hook_out}" "AllowUsers: no such user nosuchuserzz"
+
+mkdir -p "${WORK}/id-ok"
+cat > "${WORK}/id-ok/id" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "${WORK}/id-ok/id"
+hook_boot PATH="${WORK}/id-ok:/usr/bin:/bin" SUDO_USER=cs \
+    CS_ALLOW_USERS="root cs" CS_DEPLOY_USER=cs CS_DEPLOY_HOME="${WORK}/empty-home" \
+    CS_ROOT_AUTHORIZED_KEYS="${WORK}/missing-root-keys" CS_BOOTSTRAP_CALL=check_allow_users
+[[ "${hook_status}" -ne 0 ]] || fail "list with no keys succeeded: ${hook_out}"
+assert_contains "a list with no keys is refused" "${hook_out}" "No listed user has an authorized_keys file"
+
+mkdir -p "${WORK}/empty-home/.ssh" "${WORK}/root-key-dir"
+printf 'ssh-ed25519 AAAA test\n' > "${WORK}/empty-home/.ssh/authorized_keys"
+printf 'ssh-ed25519 AAAA test\n' > "${WORK}/root-key-dir/authorized_keys"
+hook_boot PATH="${WORK}/id-ok:/usr/bin:/bin" SUDO_USER=cs \
+    CS_ALLOW_USERS="root cs" CS_DEPLOY_USER=cs CS_DEPLOY_HOME="${WORK}/empty-home" \
+    CS_ROOT_AUTHORIZED_KEYS="${WORK}/root-key-dir/authorized_keys" \
+    CS_BOOTSTRAP_CALL=check_allow_users
+[[ "${hook_status}" -eq 0 ]] || fail "valid AllowUsers list: ${hook_out}"
+assert_eq "valid AllowUsers list is echoed" "ok root cs" "${hook_out}"
+
+ssh-keygen -q -t ed25519 -f "${WORK}/pass2-key" -N ""
+mkdir -p "${WORK}/resolve-home/.ssh" "${WORK}/resolve-root"
+cp "${WORK}/pass2-key.pub" "${WORK}/resolve-home/.ssh/authorized_keys"
+cp "${WORK}/pass2-key.pub" "${WORK}/resolve-root/authorized_keys"
+resolved=$(CS_DEPLOY_USER=cstest CS_DEPLOY_HOME="${WORK}/resolve-home" \
+    CS_ROOT_AUTHORIZED_KEYS="${WORK}/resolve-root/authorized_keys" \
+    CS_BOOTSTRAP_CALL=resolve_allow_users bash "${ROOT}/ops/bootstrap-vps.sh")
+assert_eq "both keys default AllowUsers" "root cstest" "${resolved}"
+rm -f "${WORK}/resolve-root/authorized_keys"
+resolved=$(CS_DEPLOY_USER=cstest CS_DEPLOY_HOME="${WORK}/resolve-home" \
+    CS_ROOT_AUTHORIZED_KEYS="${WORK}/resolve-root/authorized_keys" \
+    CS_BOOTSTRAP_CALL=resolve_allow_users bash "${ROOT}/ops/bootstrap-vps.sh")
+assert_eq "one key leaves AllowUsers unset" "" "${resolved}"
+
+FLAG_SH="${ROOT}/ops/needrestart-reboot-flag"
+mkdir -p "${WORK}/nr"
+cat > "${WORK}/nr/needrestart" <<'EOF'
+#!/bin/bash
+cat "${NEEDRESTART_OUT}"
+EOF
+cat > "${WORK}/nr/logger" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "${WORK}/nr/needrestart" "${WORK}/nr/logger"
+nr_case() {
+    local mode="${1:-}"
+    rm -f "${WORK}/nr/flag" "${WORK}/nr/flag.pkgs"
+    set +e
+    if [[ -n "${mode}" ]]; then
+        nr_out=$(env -i PATH="${WORK}/nr:/bin" NEEDRESTART_OUT="${WORK}/nr/out" \
+            REBOOT_REQUIRED_FILE="${WORK}/nr/flag" \
+            bash "${FLAG_SH}" "${mode}" 2>&1)
+    else
+        nr_out=$(env -i PATH="${WORK}/nr:/bin" NEEDRESTART_OUT="${WORK}/nr/out" \
+            REBOOT_REQUIRED_FILE="${WORK}/nr/flag" \
+            bash "${FLAG_SH}" 2>&1)
+    fi
+    nr_status=$?
+    set -e
+}
+printf 'NEEDRESTART-KSTA: 1\nNEEDRESTART-SVC: ssh.service\n' > "${WORK}/nr/out"
+nr_case --dry-run
+[[ "${nr_status}" -eq 0 ]] || fail "ordinary service flagged: ${nr_out}"
+assert_eq "ssh.service does not need a reboot" "no reboot needed" "${nr_out}"
+[[ ! -e "${WORK}/nr/flag" ]] || fail "dry run wrote the reboot flag"
+
+printf 'NEEDRESTART-KSTA: 2\n' > "${WORK}/nr/out"
+nr_case --dry-run
+assert_eq "pending kernel would flag" "would flag reboot: kernel" "${nr_out}"
+
+printf 'NEEDRESTART-KSTA: 3\nNEEDRESTART-SVC: systemd-user\nNEEDRESTART-SVC: user@1000.service\n' \
+    > "${WORK}/nr/out"
+nr_case --dry-run
+assert_eq "kernel and user manager would flag" \
+    "would flag reboot: kernel, systemd-user user@1000.service" "${nr_out}"
+
+printf 'NEEDRESTART-KSTA: 1\nNEEDRESTART-SVC: dbus.service\n' > "${WORK}/nr/out"
+nr_case --dry-run
+assert_eq "dbus would flag" "would flag reboot: dbus.service" "${nr_out}"
+
+printf 'NEEDRESTART-KSTA: 1\nNEEDRESTART-SVC: dbus-broker.service\n' > "${WORK}/nr/out"
+nr_case --dry-run
+assert_eq "dbus-broker would flag" "would flag reboot: dbus-broker.service" "${nr_out}"
+
+printf 'NEEDRESTART-KSTA: 2\n' > "${WORK}/nr/out"
+nr_case
+[[ "${nr_status}" -eq 0 ]] || fail "flag write: ${nr_out}"
+assert_contains "flag file asks for a restart" "$(cat "${WORK}/nr/flag")" "System restart required"
+assert_eq "pkgs names the kernel" "needrestart: kernel" "$(cat "${WORK}/nr/flag.pkgs")"
+env -i PATH="${WORK}/nr:/bin" NEEDRESTART_OUT="${WORK}/nr/out" \
+    REBOOT_REQUIRED_FILE="${WORK}/nr/flag" bash "${FLAG_SH}" >/dev/null
+assert_eq "second run keeps a single flag header" "1" \
+    "$(grep -c 'System restart required' "${WORK}/nr/flag")"
+assert_eq "second run records the reason again" "2" \
+    "$(grep -c 'needrestart: kernel' "${WORK}/nr/flag.pkgs")"
+nr_out=$(env -i PATH="/bin" REBOOT_REQUIRED_FILE="${WORK}/nr/absent" \
+    bash "${FLAG_SH}" --dry-run)
+assert_eq "missing needrestart is a no-op" "" "${nr_out}"
+
+audit_root="${WORK}/audit-root"
+mkdir -p \
+    "${audit_root}/etc/sudoers.d" "${audit_root}/etc/ssh/sshd_config.d" \
+    "${audit_root}/etc/sysctl.d" "${audit_root}/root/.ssh" "${audit_root}/home/cs/.ssh" \
+    "${audit_root}/home/other"
+touch "${audit_root}/etc/sudoers" "${audit_root}/etc/crontab"
+rules=$(CS_BOOTSTRAP_CALL=render_audit_rules CS_AUDIT_ROOT="${audit_root}" \
+    bash "${ROOT}/ops/bootstrap-vps.sh")
+assert_contains "audit watches passwd" "${rules}" "-w /etc/passwd -p wa -k identity"
+assert_contains "audit watches sudoers" "${rules}" "-w /etc/sudoers -p wa -k sudoers"
+assert_contains "audit watches sshd_config" "${rules}" "-w /etc/ssh/sshd_config -p wa -k sshd"
+assert_contains "audit watches sshd drop-ins" "${rules}" "-w /etc/ssh/sshd_config.d -p wa -k sshd"
+assert_contains "audit watches root keys" "${rules}" "-w /root/.ssh -p wa -k ssh_keys"
+assert_contains "audit watches the deploy user keys" "${rules}" "-w /home/cs/.ssh -p wa -k ssh_keys"
+assert_not_contains "audit skips a home with no keys" "${rules}" "/home/other"
+assert_contains "audit watches crontab" "${rules}" "-w /etc/crontab -p wa -k config"
+assert_contains "audit watches sysctl" "${rules}" "-w /etc/sysctl.d -p wa -k config"
+assert_not_contains "audit skips nftables when it is absent" "${rules}" "nftables"
+assert_contains "audit watches module loads" "${rules}" \
+    "-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules"
+
+perms="${WORK}/perms-root"
+mkdir -p \
+    "${perms}/etc/ssh" "${perms}/etc/sudoers.d" "${perms}/root/.ssh" \
+    "${perms}/home/cs/.config/cs-server"
+printf 'x\n' > "${perms}/etc/crontab"
+printf 'x\n' > "${perms}/etc/ssh/sshd_config"
+printf 'x\n' > "${perms}/root/.ssh/authorized_keys"
+printf 'SECRET\n' > "${perms}/home/cs/.config/cs-server/offsite.env"
+printf 'keep\n' > "${perms}/home/cs/.config/cs-server/notes.txt"
+printf 'x\n' > "${perms}/home/cs/.config/cs-server/extra.env"
+chmod 644 "${perms}/etc/crontab" "${perms}/etc/ssh/sshd_config" \
+    "${perms}/root/.ssh/authorized_keys" \
+    "${perms}/home/cs/.config/cs-server/offsite.env" \
+    "${perms}/home/cs/.config/cs-server/notes.txt" \
+    "${perms}/home/cs/.config/cs-server/extra.env"
+chmod 755 "${perms}/etc/sudoers.d" "${perms}/root" "${perms}/root/.ssh" \
+    "${perms}/home/cs/.config/cs-server"
+CS_BOOTSTRAP_CALL=install_perms CS_PERMS_ROOT="${perms}" \
+    CS_DEPLOY_USER=cs CS_DEPLOY_HOME="${perms}/home/cs" \
+    CS_HARDEN_PRIVATE_FILES="${perms}/home/cs/.config/cs-server/extra.env" \
+    bash "${ROOT}/ops/bootstrap-vps.sh" >/dev/null
+assert_eq "crontab is 600" "600" "$(mode_of "${perms}/etc/crontab")"
+assert_eq "sshd_config is 600" "600" "$(mode_of "${perms}/etc/ssh/sshd_config")"
+assert_eq "sudoers.d is 750" "750" "$(mode_of "${perms}/etc/sudoers.d")"
+assert_eq "root home is 700" "700" "$(mode_of "${perms}/root")"
+assert_eq "root ssh dir is 700" "700" "$(mode_of "${perms}/root/.ssh")"
+assert_eq "root authorized_keys is 600" "600" "$(mode_of "${perms}/root/.ssh/authorized_keys")"
+assert_eq "cs-server config dir is 700" "700" "$(mode_of "${perms}/home/cs/.config/cs-server")"
+assert_eq "offsite env is 600" "600" "$(mode_of "${perms}/home/cs/.config/cs-server/offsite.env")"
+assert_eq "extra private file is 600" "600" "$(mode_of "${perms}/home/cs/.config/cs-server/extra.env")"
+assert_eq "a non-env file keeps its mode" "644" "$(mode_of "${perms}/home/cs/.config/cs-server/notes.txt")"
+assert_contains "perms log records the old mode" "$(cat "${perms}/perms-before.txt")" "644 ${perms}/etc/crontab"
+before_lines=$(wc -l < "${perms}/perms-before.txt")
+CS_BOOTSTRAP_CALL=install_perms CS_PERMS_ROOT="${perms}" \
+    CS_DEPLOY_USER=cs CS_DEPLOY_HOME="${perms}/home/cs" \
+    bash "${ROOT}/ops/bootstrap-vps.sh" >/dev/null
+assert_eq "second perms run changes nothing" "${before_lines}" "$(wc -l < "${perms}/perms-before.txt")"
+hook_boot CS_BOOTSTRAP_CALL=install_perms CS_PERMS_ROOT=/etc CS_DEPLOY_HOME=/etc/cs
+[[ "${hook_status}" -ne 0 ]] || fail "perms hook accepted /etc: ${hook_out}"
+assert_contains "perms hook refuses a host path" "${hook_out}" "must not be a host path"
+
+retire="${WORK}/retire"
+mkdir -p "${retire}"
+printf 'same\n' > "${retire}/src" 
+printf 'same\n' > "${retire}/old"
+CS_BOOTSTRAP_CALL=retire_same_file CS_RETIRE_ROOT="${retire}" \
+    CS_RETIRE_OLD="${retire}/old" CS_RETIRE_SRC="${retire}/src" \
+    bash "${ROOT}/ops/bootstrap-vps.sh" >/dev/null
+[[ ! -e "${retire}/old" ]] || fail "identical duplicate was kept"
+printf 'other\n' > "${retire}/old"
+retire_out=$(CS_BOOTSTRAP_CALL=retire_same_file CS_RETIRE_ROOT="${retire}" \
+    CS_RETIRE_OLD="${retire}/old" CS_RETIRE_SRC="${retire}/src" \
+    bash "${ROOT}/ops/bootstrap-vps.sh" 2>&1)
+assert_contains "a different file is kept" "${retire_out}" "Left ${retire}/old in place"
+[[ -f "${retire}/old" ]] || fail "a different file was removed"
+
+REVERT="${ROOT}/ops/ssh-revert.sh"
+set +e
+revert_out=$(bash "${REVERT}" /tmp/not-a-cs-server-backup 2>&1)
+revert_status=$?
+set -e
+[[ "${revert_status}" -ne 0 ]] || fail "revert accepted a backup outside /root: ${revert_out}"
+assert_contains "revert refuses a foreign backup" "${revert_out}" "refusing backup"
+set +e
+revert_out=$(bash "${REVERT}" "${WORK}/backup" /tmp/not-ssh 2>&1)
+revert_status=$?
+set -e
+[[ "${revert_status}" -ne 0 ]] || fail "revert accepted a strange ssh dir: ${revert_out}"
+assert_contains "revert refuses a strange ssh dir" "${revert_out}" "refusing ssh dir"
+
+revert_etc="${WORK}/revert/etc/ssh"
+revert_bak="${WORK}/revert/backup"
+mkdir -p "${revert_etc}/sshd_config.d" "${revert_bak}/sshd_config.d" "${WORK}/revert/bin"
+printf 'NEW\n' > "${revert_etc}/sshd_config"
+printf 'NEW\n' > "${revert_etc}/sshd_config.d/01-cs-hardening.conf"
+printf 'OLD\n' > "${revert_bak}/sshd_config"
+printf 'OLD\n' > "${revert_bak}/sshd_config.d/00-cs-server.conf"
+cat > "${WORK}/revert/bin/sshd" <<'EOF'
+#!/bin/bash
+if [[ -n "${SSHD_FAIL:-}" ]]; then
+    exit 1
+fi
+exit 0
+EOF
+cat > "${WORK}/revert/bin/systemctl" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${SYSTEMCTL_CALLS}"
+if [[ "$1" == "cat" && "$2" == "ssh.service" ]]; then
+    exit 0
+fi
+exit 0
+EOF
+cat > "${WORK}/revert/bin/logger" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "${WORK}/revert/bin/"*
+: > "${WORK}/revert/calls"
+env -i PATH="${WORK}/revert/bin:/bin" SYSTEMCTL_CALLS="${WORK}/revert/calls" \
+    bash "${REVERT}" "${revert_bak}" "${revert_etc}"
+assert_eq "revert restores sshd_config" "OLD" "$(cat "${revert_etc}/sshd_config")"
+assert_eq "revert restores the old drop-in" "OLD" "$(cat "${revert_etc}/sshd_config.d/00-cs-server.conf")"
+[[ ! -e "${revert_etc}/sshd_config.d/01-cs-hardening.conf" ]] || fail "revert kept the new drop-in"
+assert_contains "revert reloads ssh" "$(cat "${WORK}/revert/calls")" "reload ssh"
+printf 'NEW\n' > "${revert_etc}/sshd_config"
+: > "${WORK}/revert/calls"
+set +e
+revert_out=$(env -i PATH="${WORK}/revert/bin:/bin" SYSTEMCTL_CALLS="${WORK}/revert/calls" \
+    SSHD_FAIL=1 bash "${REVERT}" "${revert_bak}" "${revert_etc}" 2>&1)
+revert_status=$?
+set -e
+[[ "${revert_status}" -ne 0 ]] || fail "revert reloaded after sshd -t failed: ${revert_out}"
+assert_contains "revert names the failed check" "${revert_out}" "sshd -t failed"
+assert_not_contains "a failed check does not reload" "$(cat "${WORK}/revert/calls")" "reload"
+
+os_plan="${WORK}/os-release"
+printf 'ID=debian\nVERSION_ID="13"\n' > "${os_plan}"
+plan=$(env -i PATH="/usr/bin:/bin" CS_OS_RELEASE="${os_plan}" CS_SSH_PORT=22 \
+    bash "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --dry-run 2>&1)
+assert_contains "dry-run names pass 2" "${plan}" "62-cs-hardening-extra.conf"
+assert_contains "dry-run leaves authentication alone" "${plan}" "authentication unchanged"
+
 # --- sshd first match -------------------------------------------------------
 
 if ! command -v sshd >/dev/null 2>&1 || ! sudo -n true >/dev/null 2>&1; then
@@ -519,6 +858,8 @@ PermitRootLogin yes
 PasswordAuthentication yes
 EOF
     cp "${ROOT}/ops/ssh/00-cs-server.conf" "${sshd_work}/sshd_config.d/00-cs-server.conf"
+    CS_BOOTSTRAP_CALL=render_ssh_pass2 CS_ALLOW_USERS="root" \
+        bash "${ROOT}/ops/bootstrap-vps.sh" > "${sshd_work}/sshd_config.d/01-cs-hardening.conf"
     effective=$(sudo -n sshd -T -f "${sshd_work}/sshd_config")
     assert_contains "effective root login is key only" "${effective}" "permitrootlogin without-password"
     assert_contains "effective passwords are off" "${effective}" "passwordauthentication no"
@@ -529,6 +870,13 @@ EOF
     assert_contains "effective grace time" "${effective}" "logingracetime 30"
     assert_contains "effective empty passwords" "${effective}" "permitemptypasswords no"
     assert_contains "effective pubkey" "${effective}" "pubkeyauthentication yes"
+    assert_contains "effective log level" "${effective}" "loglevel VERBOSE"
+    assert_contains "effective tcp keepalive" "${effective}" "tcpkeepalive no"
+    assert_contains "effective user environment" "${effective}" "permituserenvironment no"
+    assert_contains "effective macs keep sha2-etm" "${effective}" "hmac-sha2-512-etm@openssh.com"
+    assert_not_contains "effective macs drop sha1" "${effective}" "hmac-sha1"
+    assert_contains "effective allowusers" "${effective}" "allowusers root"
+    assert_contains "effective port stays 22" "${effective}" "port 22"
 fi
 
 printf 'vps hardening tests passed\n'

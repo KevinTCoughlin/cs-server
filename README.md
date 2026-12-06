@@ -81,6 +81,16 @@ sudo bash ops/bootstrap-vps.sh --harden-ssh
 
 The drop-in sets `PermitRootLogin prohibit-password` (root can still log in with a key), `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `MaxAuthTries 3`, `LoginGraceTime 30`, `X11Forwarding no`, and `AllowAgentForwarding no`. It runs `sshd -t` and `sshd -T`, and reloads sshd only when both agree. It does not restart sshd, so the session you have open stays up. A failed check restores the previous sshd config from `/root/cs-server-ssh-<timestamp>/` and does not reload.
 
+The same command writes `/etc/ssh/sshd_config.d/01-cs-hardening.conf`: `LogLevel VERBOSE`, `TCPKeepAlive no`, `PermitUserEnvironment no`, and a MAC list without SHA-1. That file does not set `PermitRootLogin`, `PasswordAuthentication`, `KbdInteractiveAuthentication`, `PubkeyAuthentication`, or `Port`, and it does not change the firewall. `AllowUsers` comes from `--allow-users "root cs"`. The list has to include the account running the command (`SUDO_USER`, or root when that is unset) and every name has to be a real account. When the flag is omitted and both root and the deploy user already have a key, the list is those two. Otherwise the `AllowUsers` line is omitted.
+
+After the checks succeed, sshd is reloaded and `cs-ssh-revert.timer` starts. The timer puts the previous `sshd_config` and `sshd_config.d` back after 5 minutes (`CS_SSH_REVERT_AFTER`, such as `30s` or `5min`) and reloads sshd. From a new session, before that fires, stop the timer with the same user list:
+
+```bash
+sudo bash ops/bootstrap-vps.sh --confirm-ssh --allow-users "root cs"
+```
+
+`--confirm-ssh` only stops the timer, and only when `01-cs-hardening.conf` still matches that list. A later `--harden-ssh` whose files already match does not reload sshd and does not start another timer. `01-hardening-pass2.conf` from the hand-run pass is removed when this drop-in is applied; the timer restores it if you do not confirm.
+
 To make `cs` the admin and turn root SSH off, pass `--nopasswd-sudo` as well. That writes `/etc/sudoers.d/cs-server` (`NOPASSWD:ALL`, checked with `visudo`) and sets `PermitRootLogin no`, and only after `sudo -n true` works for `cs`. Without that flag, root key login stays.
 
 ```bash
@@ -111,9 +121,33 @@ To remove it: `sudo rm /etc/fail2ban/jail.d/50-bantime.conf /etc/fail2ban/jail.d
 
 ### Kernel sysctl
 
-The bootstrap writes `/etc/sysctl.d/61-cs-hardening.conf` and loads it (`sysctl -p`). A second run writes the same file. It turns off ICMP redirects and source routing, sets `kernel.yama.ptrace_scope = 1`, and sets `net.core.bpf_jit_harden = 2`. It does not set `accept_ra=0` (that can break IPv6 if the provider enables it later), `log_martians`, or `sysrq`.
+The bootstrap writes `/etc/sysctl.d/61-cs-hardening.conf` and loads it (`sysctl -p`). A second run writes the same file. It turns off ICMP redirects and source routing, sets `kernel.yama.ptrace_scope = 1`, and sets `net.core.bpf_jit_harden = 2`. It does not set `accept_ra=0` (that can break IPv6 if the provider enables it later).
 
-To remove it: `sudo rm /etc/sysctl.d/61-cs-hardening.conf && sudo sysctl --system`.
+It also writes `/etc/sysctl.d/62-cs-hardening-extra.conf` and loads that file when its contents changed. The file tightens ICMP handling, reverse-path filtering, kernel-pointer and dmesg visibility, and unprivileged BPF, and sets `fs.protected_fifos = 2`. User namespaces stay available, because rootless Podman needs them. `kernel.sysrq` and `log_martians` stay commented. The repo left them out on purpose (martian logs can be noisy; SysRq is how you recover a box from the console). The live VPS has had both on since 2026-12-06, martian logging there has been silent, and the kernel rate-limits it. That choice is still open: uncomment the three lines in `ops/sysctl/62-cs-hardening-extra.conf` to match the VPS.
+
+`/etc/sysctl.d/60-cs-server.conf` in this repo is only `vm.swappiness = 10`. The live VPS also has `/etc/sysctl.d/60-game-host.conf`, with that same swappiness plus network-buffer sysctls that are not in this repository. Bootstrap does not remove or rewrite `60-game-host.conf`. When one key is set in both `60-` files, the name that sorts later wins, and that is `60-game-host.conf`.
+
+A hand-installed `/etc/sysctl.d/95-hardening-pass2.conf` or `/etc/modprobe.d/hardening-pass2.conf` is removed when it matches the repo file byte for byte, and left in place with a warning when it does not.
+
+To remove the sysctl files: `sudo rm /etc/sysctl.d/61-cs-hardening.conf /etc/sysctl.d/62-cs-hardening-extra.conf && sudo sysctl --system`.
+
+### Hardening pass 2
+
+A normal bootstrap, including `--no-install`, also installs:
+
+- `/etc/modprobe.d/cs-server.conf`, which blocks a handful of network and filesystem modules a headless game host does not load (`dccp`, `sctp`, `rds`, `tipc`, uncommon filesystems, USB and FireWire storage). The block takes effect the next time that module would load. Overlay, bridge, veth and nftables stay available for rootless Podman.
+- needrestart in list-only mode (`/etc/needrestart/conf.d/50-list-only.conf`), installed before the package so the first apt run does not restart a service. Game restarts stay with the idle-restart and idle-reboot timers.
+- `/usr/local/sbin/needrestart-reboot-flag` and `/etc/apt/apt.conf.d/99zz-reboot-flag`. After apt, the script writes `/var/run/reboot-required` when the kernel is pending or when PID 1, a rootless user manager (`systemd-user`, `user@<uid>.service`), or dbus is still on old libraries. Ordinary services do not set the flag. `cs-reboot-if-idle` already honors that file.
+- `auditd`, with a small watch on identity files, sudoers, sshd, ssh keys, cron, systemd units, sysctl and modprobe, plus module load/unload syscalls. `max_log_file` is 8 and `num_logs` is 5. `debsums` and `apt-show-versions` are installed beside it.
+- Tighter modes when the path exists: `/etc/crontab` and `/etc/ssh/sshd_config` `600`, `/etc/sudoers.d` `750`, `/root` and `/root/.ssh` `700`, and `*.env` under `~<deploy user>/.config/cs-server` `600`. A mode that was already right is left alone. The previous mode is appended to `/root/cs-server-perms-<timestamp>.txt` only when something changed. `CS_HARDEN_PRIVATE_FILES` is an optional space-separated list of extra absolute paths to make `600`. An env file left at another mode so the off-site hook stayed off becomes `600` here; the next bootstrap then enables that hook.
+
+On a machine that already runs the game, apply those host files without running `install.sh`:
+
+```bash
+sudo bash ops/bootstrap-vps.sh --no-install
+```
+
+That reloads the nftables units already on the box. It does not edit the firewall rules, the SSH port, or login methods. The sshd drop-in is still the separate `--harden-ssh` step above.
 
 ### Reboot only when nobody is playing
 
@@ -121,7 +155,7 @@ Unattended upgrades install kernel and library updates and do not reboot (`/etc/
 
 A reboot happens only when all of these are true:
 
-- `/var/run/reboot-required` exists (a package asked for a reboot)
+- `/var/run/reboot-required` exists (a package asked for a reboot, or the needrestart hook saw a stale kernel, PID 1, user manager, or dbus)
 - every game port in `CS_REBOOT_PORTS` is either not listening, or answers A2S_INFO (`/usr/local/sbin/cs-players`) with zero human players
 - `who` shows no interactive session
 
@@ -212,9 +246,12 @@ Each step keeps the previous files or is a unit you can disable.
 
 | Change | Put it back |
 | --- | --- |
-| sshd drop-in | Copy `sshd_config` and `sshd_config.d/` from `/root/cs-server-ssh-<timestamp>/` back to `/etc/ssh/`, then `sudo sshd -t && sudo systemctl reload ssh`. Confirm a second session before closing the one you have. |
+| sshd drop-in | `sudo systemctl stop cs-ssh-revert.timer` keeps the new config. Waiting out the timer puts the backup back. By hand: copy `sshd_config` and `sshd_config.d/` from `/root/cs-server-ssh-<timestamp>/` back to `/etc/ssh/`, then `sudo sshd -t && sudo systemctl reload ssh`. Confirm a second session before closing the one you have. |
 | Host keys | `sudo cp -a /root/cs-server-hostkeys-<timestamp>/ssh_host_* /etc/ssh/ && sudo sshd -t && sudo systemctl reload ssh`. Clients that accepted the new fingerprint must forget it again. |
-| sysctl | `sudo rm /etc/sysctl.d/61-cs-hardening.conf && sudo sysctl --system` |
+| sysctl | `sudo rm /etc/sysctl.d/61-cs-hardening.conf /etc/sysctl.d/62-cs-hardening-extra.conf && sudo sysctl --system` |
+| module blacklist | `sudo rm /etc/modprobe.d/cs-server.conf` |
+| needrestart | `sudo rm /etc/needrestart/conf.d/50-list-only.conf /etc/apt/apt.conf.d/99zz-reboot-flag /usr/local/sbin/needrestart-reboot-flag` |
+| audit rules | `sudo rm /etc/audit/rules.d/50-cs-hardening.rules && sudo augenrules --load` |
 | fail2ban | `sudo rm /etc/fail2ban/jail.d/50-bantime.conf /etc/fail2ban/jail.d/cs-server.local && sudo systemctl reload fail2ban` |
 | Idle reboot | `sudo systemctl disable --now cs-reboot-if-idle.timer`. Remove `52unattended-upgrades-local` if unattended-upgrades should reboot by itself. |
 | Digest pin | Re-run `install.sh` with `CS_PIN_DIGEST=0` or with `CS_SERVER_IMAGE=...@sha256:<previous>`. |
