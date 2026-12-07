@@ -395,6 +395,7 @@ assert_contains "release job still attaches the main image SBOM" "${docker_full}
     "sbom.spdx.json"
 assert_contains "release job can write the release" "${docker_full}" "contents: write"
 assert_not_contains "movement publish stays contents read" "${move_wf}" "contents: write"
+assert_contains "movement release tags never add :latest" "${move_wf}" "flavor: latest=false"
 assert_contains "bootstrap documents the movement image line" \
     "$(cat "${ROOT}/ops/bootstrap-vps.sh")" \
     "cs-server-movement 27016 ghcr.io/kevintcoughlin/cs-server-movement cs-fastdl-movement"

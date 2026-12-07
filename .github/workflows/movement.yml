@@ -325,7 +325,10 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           # Same tag set cs-server-update already parses, minus :latest.
           # Push to main publishes :main and :sha-<7>. A release tag adds
-          # the version tags. A tag push does not move :main.
+          # the version tags. A tag push does not move :main. The action
+          # adds :latest to a semver tag by default (latest=auto), which
+          # tagged v1.6.0 :latest, so turn that off.
+          flavor: latest=false
           tags: |
             type=ref,event=branch
             type=semver,pattern={{version}}
