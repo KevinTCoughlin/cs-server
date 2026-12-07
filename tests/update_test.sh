@@ -384,6 +384,17 @@ assert_contains "movement workflow publishes the main branch tag" "${move_wf}" \
 assert_contains "movement workflow fetches the movement map list" "${move_wf}" \
     "scripts/movement-maps.sh"
 assert_not_contains "movement workflow stays on Linux runners" "${move_wf}" "macos"
+docker_full=$(cat "${ROOT}/.github/workflows/docker.yml")
+for wf in docker.yml movement.yml; do
+    steps=$(grep -c 'anchore/sbom-action@' "${ROOT}/.github/workflows/${wf}")
+    off=$(grep -c 'upload-release-assets: false' "${ROOT}/.github/workflows/${wf}")
+    assert_eq "${wf} does not upload SBOM release assets" "${steps}" "${off}"
+    [[ "${steps}" -ge 1 ]] || fail "${wf} no longer generates an SBOM"
+done
+assert_contains "release job still attaches the main image SBOM" "${docker_full}" \
+    "sbom.spdx.json"
+assert_contains "release job can write the release" "${docker_full}" "contents: write"
+assert_not_contains "movement publish stays contents read" "${move_wf}" "contents: write"
 assert_contains "bootstrap documents the movement image line" \
     "$(cat "${ROOT}/ops/bootstrap-vps.sh")" \
     "cs-server-movement 27016 ghcr.io/kevintcoughlin/cs-server-movement cs-fastdl-movement"
