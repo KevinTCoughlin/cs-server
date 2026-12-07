@@ -344,12 +344,17 @@ jobs:
       - name: Inspect manifest
         run: docker buildx imagetools inspect "${{ fromJSON(steps.meta.outputs.json).tags[0] }}"
 
+      # Workflow artifact only. The GitHub release asset is the main image
+      # SBOM, attached by docker.yml's release job. This publish job's token
+      # stays read-only for contents. The action's default upload fails once
+      # that release exists (v1.6.0: "Resource not accessible by integration").
       - name: Generate SBOM
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
         with:
           image: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
           format: spdx-json
           output-file: sbom.spdx.json
+          upload-release-assets: false
 
       - name: Upload SBOM
         uses: actions/upload-artifact@v7
