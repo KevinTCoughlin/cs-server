@@ -35,7 +35,7 @@
 # restores the previous Image= line and exits non-zero.
 #
 # One flock, CS_MAINTENANCE_LOCK or /run/lock/cs-server-maintenance.lock, is
-# shared with cs-server-restart and cs-reboot-if-idle.
+# shared with cs-server-restart, cs-reboot-if-idle, and cs-image-prune.
 set -euo pipefail
 
 CHANNEL="${CHANNEL:-main}"

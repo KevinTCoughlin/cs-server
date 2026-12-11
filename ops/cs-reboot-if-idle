@@ -23,7 +23,7 @@ PLAYERS="${CS_PLAYERS:-/usr/local/sbin/cs-players}"
 REQUIRED_FILE="${CS_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}"
 say() { logger -t cs-reboot-if-idle -- "$*"; printf '%s\n' "$*"; }
 
-# Shared with cs-server-restart and cs-server-update.
+# Shared with cs-server-restart, cs-server-update, and cs-image-prune.
 maintenance_lock() {
     local path="${CS_MAINTENANCE_LOCK:-/run/lock/cs-server-maintenance.lock}" dir
     dir=$(dirname "${path}")

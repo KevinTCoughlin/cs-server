@@ -1,0 +1,631 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+#
+# Remove Podman images the game servers no longer need.
+#
+# Dangling images and leftover build layers always go (`podman image prune -f`,
+# no age filter). A tagged image is removed only when every guard holds:
+#   - no container, running or stopped, uses it
+#   - no Quadlet or other container config file names it
+#   - it is not a localhost/* build (those cannot be pulled again)
+#   - it was created more than 14 days ago, the same cutoff as
+#     `podman images --filter until=336h` (CS_PRUNE_UNTIL_HOURS)
+#   - it is not the newest previous X.Y.Z tag of its repository
+#     (1.5.0 stays while 1.6.0 is what a container or a unit runs)
+#
+# When no X.Y.Z tag of a repository is in use, the newest one is kept instead,
+# so a host that only runs :main still has a release to roll back to.
+#
+#   cs-image-prune
+#   cs-image-prune --dry-run    print the plan; delete nothing
+#
+# A real run holds CS_MAINTENANCE_LOCK (or /run/lock/cs-server-maintenance.lock),
+# the same flock as cs-server-update, from before it reads Podman until it
+# exits. A dry run does not take the lock and does not delete.
+set -euo pipefail
+
+DRY=0
+UNTIL_HOURS="${CS_PRUNE_UNTIL_HOURS:-336}"
+QUADLET_DIR="${CS_QUADLET_DIR:-}"
+RUNTIME="${CS_RUNTIME:-podman}"
+images_file=""
+ps_file=""
+config_file=""
+actions_file=""
+NOW=""
+
+usage() {
+    cat <<EOF
+Usage:
+  cs-image-prune [--dry-run]
+
+podman image prune -f runs every time (dangling images and build layers).
+A tagged image is removed only when nothing uses it, it is not a localhost/
+build, it is older than ${UNTIL_HOURS}h, and it is not the newest previous
+X.Y.Z tag of its repository.
+
+CS_PRUNE_UNTIL_HOURS   age cutoff in hours (default 336, 14 days)
+CS_PRUNE_NOW           unix time used as "now" (tests)
+CS_QUADLET_DIR         user Quadlet directory
+CS_PRUNE_CONFIG_DIRS   extra config directories; set (even empty) to skip
+                       /etc/containers/systemd and /usr/share/containers/systemd
+CS_MAINTENANCE_LOCK    shared flock path
+EOF
+}
+
+log() { printf '%s\n' "$*"; }
+
+format_bytes() {
+    LC_ALL=C awk -v n="$1" 'BEGIN {
+        if (n >= 1073741824) printf "%.2f GiB", n / 1073741824
+        else if (n >= 1048576) printf "%.2f MiB", n / 1048576
+        else if (n >= 1024) printf "%.2f KiB", n / 1024
+        else printf "%d B", n
+    }'
+}
+
+# Same lock as cs-server-update, cs-server-restart, and cs-reboot-if-idle.
+maintenance_lock() {
+    local path="${CS_MAINTENANCE_LOCK:-/run/lock/cs-server-maintenance.lock}" dir
+    dir=$(dirname "${path}")
+    if [[ ! -e "${path}" && -d "${dir}" && -w "${dir}" ]]; then
+        (umask 000; : >> "${path}") || true
+    fi
+    if [[ ! -w "${path}" ]]; then
+        path="${HOME:?HOME is not set}/.local/state/cs-server/maintenance.lock"
+        mkdir -p "$(dirname "${path}")"
+        (umask 000; : >> "${path}") || true
+    fi
+    command -v flock >/dev/null 2>&1 || return 0
+    exec 9>>"${path}"
+    if ! flock -n 9; then
+        log "another maintenance job is running; not pruning"
+        exit 0
+    fi
+}
+
+validate() {
+    if [[ -z "${QUADLET_DIR}" ]]; then
+        QUADLET_DIR="${HOME:?HOME is not set}/.config/containers/systemd"
+    fi
+    if [[ "${RUNTIME}" != "podman" ]]; then
+        log "error: cs-image-prune only prunes podman images"
+        exit 1
+    fi
+    if [[ ! "${UNTIL_HOURS}" =~ ^[1-9][0-9]*$ ]]; then
+        log "error: invalid CS_PRUNE_UNTIL_HOURS: ${UNTIL_HOURS} (expected a positive number of hours)"
+        exit 1
+    fi
+    if [[ -n "${CS_PRUNE_NOW:-}" && ! "${CS_PRUNE_NOW}" =~ ^[0-9]+$ ]]; then
+        log "error: invalid CS_PRUNE_NOW: ${CS_PRUNE_NOW}"
+        exit 1
+    fi
+}
+
+# User Quadlets, plus the system Quadlet directories unless a test replaced
+# the list. CS_PRUNE_CONFIG_DIRS set and empty scans only CS_QUADLET_DIR.
+collect_config() {
+    local dir="" f=""
+    local -a dirs=()
+    dirs+=("${QUADLET_DIR}")
+    if [[ -z "${CS_PRUNE_CONFIG_DIRS+x}" ]]; then
+        dirs+=(/etc/containers/systemd /usr/share/containers/systemd)
+    elif [[ -n "${CS_PRUNE_CONFIG_DIRS}" ]]; then
+        local -a extra=()
+        read -r -a extra <<< "${CS_PRUNE_CONFIG_DIRS}"
+        dirs+=("${extra[@]}")
+    fi
+    : > "${config_file}"
+    for dir in "${dirs[@]}"; do
+        [[ -d "${dir}" ]] || continue
+        # Byte units. `-size -1M` rounds a small file up to 1M and then
+        # matches nothing (findutils size rounding).
+        while IFS= read -r -d '' f; do
+            printf '\n' >> "${config_file}"
+            cat "${f}" >> "${config_file}" || true
+        done < <(find "${dir}" -type f -size -1048577c -print0 2>/dev/null || true)
+    done
+}
+
+plan_prune() {
+    python3 - "${images_file}" "${ps_file}" "${config_file}" "${NOW}" "${UNTIL_HOURS}" <<'PY'
+import json
+import re
+import sys
+from datetime import datetime, timezone
+
+images_path, ps_path, config_path, now_s, until_s = sys.argv[1:6]
+now = int(now_s)
+until_hours = int(until_s)
+
+
+def die(msg):
+    sys.stderr.write(msg + "\n")
+    raise SystemExit(1)
+
+
+def load_json(path):
+    raw = open(path, encoding="utf-8").read().strip()
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        die("podman images JSON: " + str(exc))
+    if data is None:
+        return []
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("images", "Images"):
+            if isinstance(data.get(key), list):
+                return data[key]
+        return [data]
+    die("podman images JSON was not a list")
+    return []
+
+
+def as_list(value):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, str)]
+    return []
+
+
+def parse_time(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        n = int(value)
+        if n < 0:
+            return None
+        if n > 10**17:
+            return n // 10**9
+        if n > 10**14:
+            return n // 10**6
+        if n > 10**11:
+            return n // 10**3
+        return n
+    text = str(value).strip()
+    if re.fullmatch(r"\d+", text):
+        return parse_time(int(text))
+    text = re.sub(r"\.\d+", "", text)
+    if text.endswith(" UTC"):
+        text = text[: -4]
+    if text.endswith("Z"):
+        text = text[:-1] + "+0000"
+    text = re.sub(r"([+-]\d{2}):(\d{2})$", r"\1\2", text)
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S %z",
+        "%Y-%m-%dT%H:%M:%S%z",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S",
+    ):
+        try:
+            parsed = datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return int(parsed.timestamp())
+    return None
+
+
+def created_epoch(image):
+    for key in ("Created", "CreatedAt"):
+        if key not in image or image[key] in (None, ""):
+            continue
+        epoch = parse_time(image[key])
+        if epoch is not None:
+            return epoch
+    return None
+
+
+def as_size(value):
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, (int, float)):
+        return max(0, int(value))
+    if isinstance(value, str) and re.fullmatch(r"\d+", value.strip()):
+        return int(value.strip())
+    return 0
+
+
+def norm_id(value):
+    text = str(value or "").strip().lower()
+    if text.startswith("sha256:"):
+        return text
+    if re.fullmatch(r"[0-9a-f]{12,}", text):
+        return "sha256:" + text
+    return text
+
+
+def split_ref(ref):
+    ref = ref.split("@", 1)[0]
+    slash = ref.rfind("/")
+    colon = ref.rfind(":")
+    if colon > slash:
+        return ref[:colon], ref[colon + 1 :]
+    return ref, "latest"
+
+
+def usable_tags(image):
+    raw = image.get("RepoTags")
+    if raw is None:
+        raw = image.get("Names") or []
+    tags = []
+    for item in as_list(raw):
+        if item in ("<none>:<none>", "<none>") or item.endswith(":<none>") or item.startswith("<none>:"):
+            continue
+        repo, tag = split_ref(item)
+        if not repo or repo == "<none>" or not tag or tag == "<none>":
+            continue
+        tags.append((repo, tag))
+    if not tags:
+        repo = image.get("Repository") or ""
+        tag = image.get("Tag") or ""
+        if repo and repo != "<none>" and tag and tag != "<none>":
+            tags.append((repo, tag))
+    return tags
+
+
+def digests_of(image):
+    found = []
+    for raw in as_list(image.get("RepoDigests")):
+        digest = raw.split("@", 1)[1] if "@" in raw else raw
+        if digest.startswith("sha256:"):
+            found.append(digest.lower())
+    digest = image.get("Digest")
+    if isinstance(digest, str) and digest.startswith("sha256:"):
+        found.append(digest.lower())
+    unique = []
+    for digest in found:
+        if digest not in unique:
+            unique.append(digest)
+    return unique
+
+
+def is_local(repo):
+    return repo == "localhost" or repo.startswith("localhost/")
+
+
+def semver_key(tag):
+    if not re.fullmatch(r"\d+\.\d+\.\d+", tag):
+        return None
+    return tuple(int(part) for part in tag.split("."))
+
+
+def strip_sha(value):
+    text = str(value or "").lower()
+    prefix = "sha256:"
+    if text.startswith(prefix):
+        return text[len(prefix) :]
+    return text
+
+
+def ids_match(left, right):
+    left = strip_sha(left)
+    right = strip_sha(right)
+    if len(left) < 12 or len(right) < 12:
+        return False
+    return left.startswith(right) or right.startswith(left)
+
+
+def contains_token(text, token):
+    if not token:
+        return False
+    hexdigits = set("0123456789abcdef")
+    start = 0
+    while True:
+        index = text.find(token, start)
+        if index < 0:
+            return False
+        before = text[index - 1 : index] if index else ""
+        after = text[index + len(token) : index + len(token) + 1]
+        before_ok = before == "" or before not in hexdigits
+        after_ok = after == "" or after not in hexdigits
+        if before_ok and after_ok:
+            return True
+        start = index + 1
+
+
+def contains_ref(text, ref):
+    start = 0
+    while True:
+        index = text.find(ref, start)
+        if index < 0:
+            return False
+        before = text[index - 1 : index] if index else ""
+        after = text[index + len(ref) : index + len(ref) + 1]
+        before_ok = before == "" or before in " \t\r\n\"'="
+        after_ok = after == "" or after in " \t\r\n\"'@"
+        if after and (after.isalnum() or after in "._-"):
+            after_ok = False
+        if before_ok and after_ok:
+            return True
+        start = index + 1
+
+
+def load_ps(path):
+    rows = []
+    for line in open(path, encoding="utf-8"):
+        line = line.strip()
+        if not line:
+            continue
+        if "|" in line:
+            image, image_id = line.split("|", 1)
+        else:
+            image, image_id = line, ""
+        rows.append((image.strip(), image_id.strip()))
+    return rows
+
+
+def ps_uses(image, rows):
+    refs = [f"{repo}:{tag}" for repo, tag in image["tags"]]
+    for name, image_id in rows:
+        if ids_match(image["id"], image_id) or ids_match(image["id"], name):
+            return True
+        for ref in refs:
+            if name == ref or name.startswith(ref + "@"):
+                return True
+        for digest in image["digests"]:
+            if name == digest or name.endswith("@" + digest):
+                return True
+    return False
+
+
+def config_uses(image, text, lowered):
+    if not text:
+        return False
+    hex_id = strip_sha(image["id"])
+    if len(hex_id) >= 64 and contains_token(lowered, hex_id):
+        return True
+    for digest in image["digests"]:
+        if contains_token(lowered, digest):
+            return True
+    for repo, tag in image["tags"]:
+        if contains_ref(text, f"{repo}:{tag}"):
+            return True
+    return False
+
+
+def normalize(raw):
+    tags = usable_tags(raw)
+    image = {
+        "id": norm_id(raw.get("Id") or raw.get("ID") or ""),
+        "tags": tags,
+        "digests": digests_of(raw),
+        "created": created_epoch(raw),
+        "size": as_size(raw.get("Size")),
+        "dangling": not tags,
+        "local": any(is_local(repo) for repo, _tag in tags),
+        "use": None,
+    }
+    if not image["id"]:
+        return None
+    return image
+
+
+images = []
+for raw in load_json(images_path):
+    if not isinstance(raw, dict):
+        continue
+    image = normalize(raw)
+    if image is not None:
+        images.append(image)
+
+ps_rows = load_ps(ps_path)
+config_text = open(config_path, encoding="utf-8", errors="replace").read()
+config_lower = config_text.lower()
+
+for image in images:
+    if image["dangling"]:
+        continue
+    if ps_uses(image, ps_rows):
+        image["use"] = "container"
+    elif config_uses(image, config_text, config_lower):
+        image["use"] = "quadlet"
+
+# repo -> list of (semver tuple, tag, in use)
+by_repo = {}
+for image in images:
+    if image["dangling"]:
+        continue
+    in_use = image["use"] is not None
+    for repo, tag in image["tags"]:
+        key = semver_key(tag)
+        if key is None:
+            continue
+        by_repo.setdefault(repo, []).append((key, tag, in_use))
+
+protected = {}
+for repo, rows in by_repo.items():
+    in_use_keys = [key for key, _tag, in_use in rows if in_use]
+    if in_use_keys:
+        current = max(in_use_keys)
+        below = [key for key, _tag, _in_use in rows if key < current]
+        if not below:
+            continue
+        chosen = max(below)
+        why = "newest previous release"
+    else:
+        chosen = max(key for key, _tag, _in_use in rows)
+        why = "newest release"
+    for key, tag, _in_use in rows:
+        if key == chosen:
+            protected[(repo, tag)] = why
+
+cutoff = now - until_hours * 3600
+
+
+def reason(image):
+    if image["local"]:
+        return "local build"
+    if image["use"] == "container":
+        return "container"
+    if image["use"] == "quadlet":
+        return "quadlet"
+    for repo, tag in image["tags"]:
+        if (repo, tag) in protected:
+            return protected[(repo, tag)]
+    if image["created"] is None:
+        return "unknown created time"
+    if image["created"] >= cutoff:
+        return "not older than 14 days"
+    return None
+
+
+for image in images:
+    if image["dangling"]:
+        sys.stdout.write(f"dangling\t{image['id']}\t{image['size']}\n")
+        continue
+    why = reason(image)
+    if why is not None:
+        for repo, tag in image["tags"]:
+            sys.stdout.write(f"keep\t{repo}:{tag}\t{why}\n")
+        continue
+    refs = ",".join(f"{repo}:{tag}" for repo, tag in image["tags"])
+    sys.stdout.write(f"remove\t{image['id']}\t{image['size']}\t{refs}\n")
+PY
+}
+
+apply_plan() {
+    local kind="" a="" b="" c="" pretty="" out="" id="" size="" refs=""
+    local dangling_bytes=0 failed=0 freed=0
+    local -a rm_id=() rm_size=() rm_refs=()
+
+    if ((DRY)); then
+        log "would run: podman image prune -f"
+    else
+        log "running: podman image prune -f"
+        if ! out=$("${RUNTIME}" image prune -f 2>&1); then
+            log "error: podman image prune -f failed"
+            printf '%s\n' "${out}"
+            exit 1
+        fi
+        if [[ -n "${out}" ]]; then
+            printf '%s\n' "${out}"
+        fi
+    fi
+
+    while IFS=$'\t' read -r kind a b c; do
+        case "${kind}" in
+            "")
+                ;;
+            dangling)
+                [[ "${b}" =~ ^[0-9]+$ ]] || { log "error: bad dangling size"; exit 1; }
+                if ((DRY)); then
+                    log "would remove dangling ${a} ($(format_bytes "${b}"))"
+                else
+                    log "removed dangling ${a} ($(format_bytes "${b}"))"
+                fi
+                dangling_bytes=$((dangling_bytes + b))
+                ;;
+            keep)
+                log "keep ${a} (${b})"
+                ;;
+            remove)
+                [[ "${b}" =~ ^[0-9]+$ ]] || { log "error: bad image size"; exit 1; }
+                [[ -n "${a}" && -n "${c}" ]] || { log "error: bad remove plan"; exit 1; }
+                rm_id+=("${a}")
+                rm_size+=("${b}")
+                rm_refs+=("${c}")
+                ;;
+            *)
+                log "error: bad prune plan"
+                exit 1
+                ;;
+        esac
+    done < "${actions_file}"
+
+    freed=${dangling_bytes}
+    local i=0
+    if ((${#rm_id[@]} == 0)); then
+        if ((DRY)); then
+            log "would free $(format_bytes "${freed}")"
+        else
+            log "freed $(format_bytes "${freed}")"
+        fi
+        return "${failed}"
+    fi
+    for i in "${!rm_id[@]}"; do
+        id="${rm_id[$i]}"
+        size="${rm_size[$i]}"
+        refs="${rm_refs[$i]}"
+        pretty="${refs//,/, }"
+        if ((DRY)); then
+            log "would remove ${pretty} (${id}, $(format_bytes "${size}"))"
+            freed=$((freed + size))
+            continue
+        fi
+        if out=$("${RUNTIME}" rmi -- "${id}" 2>&1); then
+            log "removed ${pretty} (${id}, $(format_bytes "${size}"))"
+            freed=$((freed + size))
+            if [[ -n "${out}" ]]; then
+                printf '%s\n' "${out}"
+            fi
+        else
+            log "error: could not remove ${pretty} (${id})"
+            printf '%s\n' "${out}"
+            failed=1
+        fi
+    done
+
+    if ((DRY)); then
+        log "would free $(format_bytes "${freed}")"
+    else
+        log "freed $(format_bytes "${freed}")"
+    fi
+    return "${failed}"
+}
+
+main() {
+    local now="" work=""
+    validate
+    if ((DRY == 0)); then
+        maintenance_lock
+    fi
+    command -v podman >/dev/null 2>&1 || { log "error: podman is required"; exit 1; }
+    command -v python3 >/dev/null 2>&1 || { log "error: python3 is required"; exit 1; }
+    now=$(date +%s)
+    if [[ -n "${CS_PRUNE_NOW:-}" ]]; then
+        now="${CS_PRUNE_NOW}"
+    fi
+    work=$(mktemp -d)
+    # Expand the path now. `work` is local to main, and the EXIT trap runs
+    # after main returns, where that name is unset.
+    trap 'rm -rf "'"${work}"'"' EXIT
+    images_file="${work}/images.json"
+    ps_file="${work}/ps.txt"
+    config_file="${work}/config.txt"
+    actions_file="${work}/actions.tsv"
+    NOW="${now}"
+    collect_config
+    if ! "${RUNTIME}" images --format json > "${images_file}"; then
+        log "error: podman images failed"
+        exit 1
+    fi
+    if ! "${RUNTIME}" ps -a --format '{{.Image}}|{{.ImageID}}' > "${ps_file}"; then
+        log "error: podman ps failed"
+        exit 1
+    fi
+    if ! plan_prune > "${actions_file}"; then
+        log "error: could not plan the prune"
+        exit 1
+    fi
+    apply_plan
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run) DRY=1; shift ;;
+        --help | -h) usage; exit 0 ;;
+        *) log "error: unknown option: $1"; exit 1 ;;
+    esac
+done
+
+main

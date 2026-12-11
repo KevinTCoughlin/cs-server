@@ -79,7 +79,11 @@
 #      --test-server (CS_TEST=1) runs install.sh a third time for a test
 #      server: instance "test" on 27017/udp from the image CI publishes for
 #      main, named "ScoutzKnivez [TEST]". The image rollout keeps it on main
-#      and the stable server on releases (channel= in update.units)
+#      and the stable server on releases (channel= in update.units).
+#      The same step installs a weekly image prune (Sundays 05:30
+#      America/Los_Angeles). It drops dangling images and unused registry
+#      images older than 14 days, and keeps localhost builds plus the newest
+#      previous release tag. CS_UPDATE=0 removes that timer with the rollout
 #      --sandbox (CS_SANDBOX=1) runs ops/sandbox/apply-sandbox.sh after the
 #      firewall and audit steps: Quadlet drop-ins, an egress filter for the
 #      game user, and audit exec alerts. A second run that finds the same
@@ -194,7 +198,8 @@ Options:
   --no-install        Set the host up and print a lasting install.sh command
   --no-backup         Do not install daily state-volume backups (CS_BACKUP=0)
   --no-restart        Do not install the daily idle-restart timer (CS_RESTART=0)
-  --no-update         Do not install the daily image rollout (CS_UPDATE=0)
+  --no-update         Do not install the daily image rollout or the weekly
+                      image prune (CS_UPDATE=0)
   --restart-only      Install or remove only that timer, for an existing user
   --dod               Also install Day of Defeat on 27016/udp (CS_DOD=1)
   --test-server       Also run a test server on 27017/udp from main (CS_TEST=1);
@@ -815,6 +820,11 @@ print_plan() {
         info "Image rollout: cs-server-update.timer tracks main (CHANNEL=release for tags), 04:15 America/Los_Angeles every 20 min through 07:55"
     else
         info "Image rollout: off (CS_UPDATE=0)"
+    fi
+    if [[ "${CS_UPDATE}" == "1" ]]; then
+        info "Image prune: cs-image-prune.timer, Sundays 05:30 America/Los_Angeles, dangling images and unused registry images older than 14 days"
+    else
+        info "Image prune: off (CS_UPDATE=0)"
     fi
     if [[ "${REGEN_HOST_KEYS}" == "1" ]]; then
         warn "SSH host keys: this run generates new keys. Clients will see a changed fingerprint and must forget the old one (ssh-keygen -R <host>)."
@@ -1861,7 +1871,7 @@ install_tmpfiles() {
     if command -v systemd-tmpfiles >/dev/null 2>&1; then
         systemd-tmpfiles --create /etc/tmpfiles.d/cs-server.conf >/dev/null || true
     fi
-    ok "Maintenance lock file is declared (idle restart, idle reboot, image rollout)"
+    ok "Maintenance lock file is declared (idle restart, idle reboot, image rollout, image prune)"
 }
 
 # The test server rolls on main. An existing update.units gets its line once;
@@ -1898,17 +1908,30 @@ install_test_units_line() {
 # does not reset CHANNEL or a movement line the operator added.
 install_update() {
     local home="" script="" unit="" timer="" dest=""
+    local prune_script="" prune_unit="" prune_timer="" removed=0
     home=$(deploy_home)
     if [[ "${CS_UPDATE}" != "1" ]]; then
-        if [[ -f "${home}/.config/systemd/user/cs-server-update.timer" ]]; then
+        if [[ -f "${home}/.config/systemd/user/cs-server-update.timer" || -f "${home}/.local/bin/cs-server-update" ]]; then
             user_systemctl disable --now cs-server-update.timer || true
             rm -f \
                 "${home}/.config/systemd/user/cs-server-update.service" \
                 "${home}/.config/systemd/user/cs-server-update.timer" \
                 "${home}/.local/bin/cs-server-update"
+            removed=1
+        fi
+        if [[ -f "${home}/.config/systemd/user/cs-image-prune.timer" || -f "${home}/.local/bin/cs-image-prune" ]]; then
+            user_systemctl disable --now cs-image-prune.timer || true
+            rm -f \
+                "${home}/.config/systemd/user/cs-image-prune.service" \
+                "${home}/.config/systemd/user/cs-image-prune.timer" \
+                "${home}/.local/bin/cs-image-prune"
+            removed=1
+        fi
+        if [[ "${removed}" == "1" ]]; then
             user_systemctl daemon-reload || true
         fi
         info "Image rollout: off (CS_UPDATE=0)"
+        info "Image prune: off (CS_UPDATE=0)"
         return 0
     fi
     script=$(ops_file cs-server-update)
@@ -1961,9 +1984,20 @@ EOF
         chmod 644 "${home}/.config/cs-server/update.units"
     fi
     install_test_units_line "${home}/.config/cs-server/update.units"
+    prune_script=$(ops_file cs-image-prune)
+    prune_unit=$(ops_file systemd/cs-image-prune.service)
+    prune_timer=$(ops_file systemd/cs-image-prune.timer)
+    install -m 755 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" \
+        "${prune_script}" "${home}/.local/bin/cs-image-prune"
+    install -m 644 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" \
+        "${prune_unit}" "${home}/.config/systemd/user/cs-image-prune.service"
+    install -m 644 -o "${DEPLOY_USER}" -g "${DEPLOY_USER}" \
+        "${prune_timer}" "${home}/.config/systemd/user/cs-image-prune.timer"
     user_systemctl daemon-reload
     user_systemctl enable --now cs-server-update.timer
+    user_systemctl enable --now cs-image-prune.timer
     ok "Image rollout installed (tracks main; CHANNEL=release in update.env for tags)"
+    ok "Image prune installed (Sundays 05:30 America/Los_Angeles)"
 }
 
 # A RackNerd image ships host keys whose comment ends in nerdvm.com. Those

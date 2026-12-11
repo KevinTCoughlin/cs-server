@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+#
+# Delete unused Podman images that are safe to drop. The script is copied
+# to ~/.local/bin/cs-image-prune. It shares the maintenance lock with
+# cs-server-update, so a prune cannot overlap a rollout.
+
+[Unit]
+Description=Prune unused Podman images that are safe to remove
+Documentation=https://github.com/KevinTCoughlin/cs-server#deploy-on-a-fresh-vps
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/cs-image-prune
+EnvironmentFile=-%h/.config/cs-server/prune.env
+Nice=10
+TimeoutStartSec=1800
+SyslogIdentifier=cs-image-prune

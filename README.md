@@ -192,11 +192,14 @@ Roll forward by running the installer again, or let the on-box timer do it. Roll
 
 Either channel waits until `cs-players` reports no humans on every port in `~cs/.config/cs-server/update.units`, twice a few seconds apart. One sample that reports a human during a map change waits. A port that does not answer also waits. The timer retries until 07:55 and then leaves the server until the next morning. Before a restart it runs `cs-server-backup.service`. If a game port does not answer A2S after the restart, the previous `Image=` lines for that image (the game unit and its sidecars) are restored, those units are restarted, and the service exits non-zero.
 
-`cs-server-restart`, `cs-reboot-if-idle`, and `cs-server-update` share `/run/lock/cs-server-maintenance.lock`. One of them runs at a time.
+`cs-server-restart`, `cs-reboot-if-idle`, `cs-server-update`, and `cs-image-prune` share `/run/lock/cs-server-maintenance.lock`. One of them runs at a time.
+
+The same bootstrap installs `cs-image-prune` and a systemd user timer. It runs Sundays at 05:30 America/Los_Angeles (`Persistent=true`, `RandomizedDelaySec=15min`). Every run starts with `podman image prune -f`, which removes dangling images and leftover build layers. A tagged image is deleted only when no container (running or stopped) uses it, no Quadlet or other container config names it, it is not a `localhost/` build, it is older than 14 days, and it is not the newest previous release tag of that repository (`1.5.0` stays while `1.6.0` is in use). When nothing in use has an `X.Y.Z` tag, the newest release tag of that repository is kept instead. `CS_UPDATE=0` or `--no-update` removes this timer with the rollout timer.
 
 ```bash
 sudo -u cs /home/cs/.local/bin/cs-server-update --dry-run
 sudo -u cs /home/cs/.local/bin/cs-server-update --now
+sudo -u cs /home/cs/.local/bin/cs-image-prune --dry-run
 cs update --dry-run
 cs update
 ```
