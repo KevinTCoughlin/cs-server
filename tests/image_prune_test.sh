@@ -1,0 +1,445 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+#
+# cs-image-prune against a stubbed podman. No engine and no images.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck disable=SC1091
+source "${ROOT}/tests/lib.sh"
+
+WORK=$(mktemp -d)
+trap 'rm -rf "${WORK}"' EXIT
+STUBS="${WORK}/stubs"
+QUAD="${WORK}/quadlet"
+LOCK="${WORK}/lock"
+HOME_DIR="${WORK}/home"
+mkdir -p "${STUBS}" "${QUAD}/scoutzknivez.container.d" "${HOME_DIR}"
+
+NOW=1765401600
+HOUR=3600
+DAY=86400
+GIB=1073741824
+MIB=1048576
+CUTOFF=$((NOW - 336 * HOUR))
+
+python3 - "${WORK}/images.json" "${NOW}" "${DAY}" "${HOUR}" "${CUTOFF}" "${GIB}" "${MIB}" <<'PY'
+import datetime
+import json
+import sys
+
+path, now_s, day_s, hour_s, cutoff_s, gib_s, mib_s = sys.argv[1:8]
+now, day, hour = int(now_s), int(day_s), int(hour_s)
+cutoff, gib, mib = int(cutoff_s), int(gib_s), int(mib_s)
+
+
+def hid(prefix):
+    if len(prefix) != 12:
+        raise SystemExit("prefix must be 12 hex chars: " + prefix)
+    return prefix + ("0" * 52)
+
+
+def image(prefix, tags, created, size, digest_hex, created_at=False):
+    body = {
+        "Id": "sha256:" + hid(prefix),
+        "RepoTags": tags,
+        "RepoDigests": [],
+        "Size": size,
+    }
+    if digest_hex:
+        repo = tags[0].rsplit(":", 1)[0]
+        body["RepoDigests"] = [repo + "@sha256:" + digest_hex]
+    if created_at:
+        stamp = datetime.datetime.fromtimestamp(
+            created, datetime.timezone.utc
+        ).strftime("%Y-%m-%d %H:%M:%S +0000 UTC")
+        body["CreatedAt"] = stamp
+    else:
+        body["Created"] = created
+    return body
+
+
+def dangling(prefix, created, size):
+    return {
+        "Id": "sha256:" + hid(prefix),
+        "RepoTags": None,
+        "Created": created,
+        "Size": size,
+        "Dangling": True,
+    }
+
+
+images = [
+    image(
+        "aaaaaaaaaaaa",
+        [
+            "ghcr.io/kevintcoughlin/cs-server:1.6.0",
+            "ghcr.io/kevintcoughlin/cs-server:sha-1111111",
+        ],
+        now - day,
+        gib,
+        "a" * 64,
+    ),
+    image(
+        "bbbbbbbbbbbb",
+        ["ghcr.io/kevintcoughlin/cs-server:1.5.0"],
+        now - 30 * day,
+        gib,
+        "b" * 64,
+    ),
+    image(
+        "cccccccccccc",
+        ["ghcr.io/kevintcoughlin/cs-server:1.4.0"],
+        now - 60 * day,
+        gib,
+        "c" * 64,
+    ),
+    image(
+        "dddddddddddd",
+        ["ghcr.io/kevintcoughlin/cs-server:sha-2222222"],
+        now - 20 * day,
+        gib,
+        "d" * 64,
+        created_at=True,
+    ),
+    image(
+        "eeeeeeeeeeee",
+        ["ghcr.io/kevintcoughlin/cs-server:sha-3333333"],
+        now - 2 * day,
+        gib,
+        "e" * 64,
+    ),
+    image(
+        "ffffffffffff",
+        ["localhost/cs-server:winter-2026"],
+        now - 90 * day,
+        gib,
+        "",
+    ),
+    image(
+        "111111111111",
+        ["ghcr.io/kevintcoughlin/cs-server:sha-4444444"],
+        now - 40 * day,
+        gib,
+        "1" * 64,
+    ),
+    image(
+        "222222222222",
+        [
+            "ghcr.io/kevintcoughlin/cs-server-movement:3.0.0",
+            "ghcr.io/kevintcoughlin/cs-server-movement:sha-5555555",
+        ],
+        now - 3 * day,
+        gib,
+        "2" * 64,
+    ),
+    image(
+        "666666666666",
+        ["ghcr.io/kevintcoughlin/cs-server-movement:2.1.0"],
+        now - 40 * day,
+        gib,
+        "6" * 64,
+    ),
+    image(
+        "777777777777",
+        ["ghcr.io/kevintcoughlin/cs-server-movement:2.0.0"],
+        now - 80 * day,
+        gib,
+        "7" * 64,
+    ),
+    image(
+        "444444444444",
+        ["ghcr.io/kevintcoughlin/cs-server:1.6"],
+        now - 50 * day,
+        gib,
+        "4" * 64,
+    ),
+    image(
+        "555555555555",
+        ["ghcr.io/kevintcoughlin/cs-server:1"],
+        now - 50 * day,
+        gib,
+        "5" * 64,
+    ),
+    image(
+        "888888888888",
+        ["ghcr.io/kevintcoughlin/cs-server:sha-dropin88"],
+        now - 40 * day,
+        gib,
+        "8" * 64,
+    ),
+    image(
+        "999999999998",
+        ["ghcr.io/kevintcoughlin/cs-server:sha-digest99"],
+        now - 40 * day,
+        gib,
+        "9" * 64,
+    ),
+    image(
+        "000000000001",
+        ["ghcr.io/kevintcoughlin/cs-server:sha-boundkeep"],
+        cutoff,
+        gib,
+        "0" * 63 + "1",
+    ),
+    image(
+        "000000000002",
+        ["ghcr.io/kevintcoughlin/cs-server:sha-bounddrop"],
+        cutoff - 1,
+        gib,
+        "0" * 63 + "2",
+    ),
+    image(
+        "abcdabcdabcd",
+        ["ghcr.io/kevintcoughlin/cs-server-extra:4.1.0"],
+        now - 40 * day,
+        gib,
+        "ab" * 32,
+    ),
+    image(
+        "abcabcabcabc",
+        ["ghcr.io/kevintcoughlin/cs-server-extra:4.0.0"],
+        now - 40 * day,
+        gib,
+        "ac" * 32,
+    ),
+    dangling("333333333333", now - hour, mib),
+]
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(images, fh)
+PY
+
+cat > "${QUAD}/scoutzknivez.container" <<EOF
+[Container]
+Image=ghcr.io/kevintcoughlin/cs-server:sha-1111111@sha256:$(printf 'a%.0s' {1..64})
+ContainerName=scoutzknivez
+EOF
+cat > "${QUAD}/movement.container" <<'EOF'
+[Container]
+Image=ghcr.io/kevintcoughlin/cs-server-movement:3.0.0
+ContainerName=cs-server-movement
+EOF
+cat > "${QUAD}/digest-only.container" <<EOF
+[Container]
+Image=ghcr.io/kevintcoughlin/cs-server@sha256:$(printf '9%.0s' {1..64})
+EOF
+cat > "${QUAD}/scoutzknivez.container.d/10-extra.conf" <<'EOF'
+[Container]
+Image=ghcr.io/kevintcoughlin/cs-server:sha-dropin88
+EOF
+
+printf '%s\n' 'ghcr.io/kevintcoughlin/cs-server:1.6.0|aaaaaaaaaaaa' > "${WORK}/ps-running.txt"
+cat "${WORK}/ps-running.txt" > "${WORK}/ps-all.txt"
+printf '%s\n' 'ghcr.io/kevintcoughlin/cs-server:sha-4444444|111111111111' >> "${WORK}/ps-all.txt"
+
+cat > "${STUBS}/podman" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${PODMAN_LOG}"
+if [[ "$1" == "images" ]]; then
+    cat "${IMAGES_JSON}"
+    exit 0
+fi
+if [[ "$1" == "ps" ]]; then
+    if [[ "$*" == *" -a"* || "$*" == *" --all"* ]]; then
+        cat "${PS_ALL}"
+    else
+        cat "${PS_RUNNING}"
+    fi
+    exit 0
+fi
+if [[ "$1" == "image" && "$2" == "prune" ]]; then
+    if [[ "$*" == *" -a"* || "$*" == *" --all"* ]]; then
+        printf 'refusing podman image prune -a\n' >&2
+        exit 1
+    fi
+    printf 'Total reclaimed space: 1MB\n'
+    exit 0
+fi
+if [[ "$1" == "rmi" ]]; then
+    printf '%s\n' "$*" >> "${RMI_LOG}"
+    exit 0
+fi
+printf 'unexpected podman: %s\n' "$*" >&2
+exit 1
+EOF
+chmod +x "${STUBS}/podman"
+
+run_prune() {
+    local -a extra=("$@")
+    : > "${WORK}/podman.log"
+    : > "${WORK}/rmi.log"
+    set +e
+    output=$(env -i PATH="${STUBS}:/usr/bin:/bin" HOME="${HOME_DIR}" \
+        PODMAN_LOG="${WORK}/podman.log" RMI_LOG="${WORK}/rmi.log" \
+        IMAGES_JSON="${WORK}/images.json" \
+        PS_ALL="${WORK}/ps-all.txt" PS_RUNNING="${WORK}/ps-running.txt" \
+        CS_QUADLET_DIR="${QUAD}" CS_PRUNE_CONFIG_DIRS="" \
+        CS_PRUNE_NOW="${NOW}" CS_MAINTENANCE_LOCK="${LOCK}" \
+        CS_PRUNE_UNTIL_HOURS="${CS_PRUNE_UNTIL_HOURS:-336}" \
+        bash "${ROOT}/ops/cs-image-prune" "${extra[@]}" 2>&1)
+    status=$?
+    set -e
+}
+
+run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "dry-run: ${output}"
+assert_contains "dry-run names the dangling prune" "${output}" "would run: podman image prune -f"
+assert_contains "dry-run lists the dangling image" "${output}" "would remove dangling sha256:333333333333"
+assert_contains "dry-run removes the old release" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server:1.4.0"
+assert_contains "dry-run removes the old sha tag" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server:sha-2222222"
+assert_contains "dry-run removes the old movement release" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server-movement:2.0.0"
+assert_contains "dry-run removes the floating minor tag" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server:1.6 "
+assert_contains "dry-run removes the floating major tag" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server:1 "
+assert_contains "dry-run removes the image one second past the cutoff" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server:sha-bounddrop"
+assert_contains "dry-run removes the older extra release" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server-extra:4.0.0"
+assert_contains "dry-run reports the space" "${output}" "would free 7.00 GiB"
+assert_contains "dry-run keeps the running release" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:1.6.0 (container)"
+assert_contains "dry-run keeps the previous release" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:1.5.0 (newest previous release)"
+assert_contains "dry-run keeps the previous movement release" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server-movement:2.1.0 (newest previous release)"
+assert_contains "dry-run keeps the newest unused release" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server-extra:4.1.0 (newest release)"
+assert_contains "dry-run keeps the local build" "${output}" \
+    "keep localhost/cs-server:winter-2026 (local build)"
+assert_contains "dry-run keeps a stopped container's image" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:sha-4444444 (container)"
+assert_contains "dry-run keeps the quadlet image" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server-movement:3.0.0 (quadlet)"
+assert_contains "dry-run keeps a digest pin with no tag in the unit" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:sha-digest99 (quadlet)"
+assert_contains "dry-run keeps a drop-in reference" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:sha-dropin88 (quadlet)"
+assert_contains "dry-run keeps a young sha tag" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:sha-3333333 (not older than 14 days)"
+assert_contains "dry-run keeps an image created exactly 336h ago" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:sha-boundkeep (not older than 14 days)"
+assert_not_contains "dry-run does not remove the previous release" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server:1.5.0"
+assert_not_contains "dry-run does not remove the running release" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server:1.6.0"
+assert_not_contains "dry-run does not remove the local build" "${output}" \
+    "would remove localhost/cs-server:winter-2026"
+assert_not_contains "dry-run does not call rmi" "$(cat "${WORK}/rmi.log")" "rmi"
+assert_not_contains "dry-run does not prune" "$(cat "${WORK}/podman.log")" "prune"
+assert_contains "dry-run lists every container" "$(cat "${WORK}/podman.log")" "ps -a "
+
+run_prune
+[[ "${status}" -eq 0 ]] || fail "prune: ${output}"
+assert_contains "prune runs dangling removal" "${output}" "running: podman image prune -f"
+assert_contains "prune logs the dangling image" "${output}" "removed dangling sha256:333333333333"
+assert_contains "prune logs the old release" "${output}" \
+    "removed ghcr.io/kevintcoughlin/cs-server:1.4.0"
+assert_contains "prune logs the space freed" "${output}" "freed 7.00 GiB"
+grep -qx 'image prune -f' "${WORK}/podman.log" || fail "prune did not run exactly 'podman image prune -f': $(cat "${WORK}/podman.log")"
+assert_not_contains "prune does not use prune -a" "$(cat "${WORK}/podman.log")" "image prune -a"
+rmi_log=$(cat "${WORK}/rmi.log")
+rmi_count=$(grep -c '^rmi ' "${WORK}/rmi.log")
+assert_eq "seven tagged images are deleted" "7" "${rmi_count}"
+assert_contains "rmi deletes 1.4.0" "${rmi_log}" "sha256:cccccccccccc"
+assert_contains "rmi deletes the old sha tag" "${rmi_log}" "sha256:dddddddddddd"
+assert_contains "rmi deletes movement 2.0.0" "${rmi_log}" "sha256:777777777777"
+assert_not_contains "rmi keeps 1.5.0" "${rmi_log}" "sha256:bbbbbbbbbbbb"
+assert_not_contains "rmi keeps 1.6.0" "${rmi_log}" "sha256:aaaaaaaaaaaa"
+assert_not_contains "rmi keeps the local build" "${rmi_log}" "sha256:ffffffffffff"
+assert_not_contains "rmi keeps the stopped container" "${rmi_log}" "sha256:111111111111"
+assert_not_contains "rmi keeps the quadlet image" "${rmi_log}" "sha256:222222222222"
+assert_not_contains "rmi keeps the digest pin" "${rmi_log}" "sha256:999999999998"
+assert_not_contains "rmi keeps the drop-in" "${rmi_log}" "sha256:888888888888"
+assert_not_contains "rmi keeps the young sha tag" "${rmi_log}" "sha256:eeeeeeeeeeee"
+assert_not_contains "rmi keeps the newest extra release" "${rmi_log}" "sha256:abcdabcdabcd"
+
+exec 8>>"${LOCK}"
+/usr/bin/flock -n 8
+run_prune
+/usr/bin/flock -u 8
+exec 8>&-
+assert_contains "shared lock skips the run" "${output}" "another maintenance job is running; not pruning"
+[[ "${status}" -eq 0 ]] || fail "lock contention should not fail the timer: ${output}"
+[[ ! -s "${WORK}/podman.log" ]] || fail "lock contention still called podman: $(cat "${WORK}/podman.log")"
+
+output=$(env -i PATH="${STUBS}:/usr/bin:/bin" HOME="${HOME_DIR}" \
+    bash "${ROOT}/ops/cs-image-prune" --help 2>&1)
+status=$?
+[[ "${status}" -eq 0 ]] || fail "help: ${output}"
+assert_contains "help mentions dry-run" "${output}" "--dry-run"
+
+output=$(env -i PATH="${STUBS}:/usr/bin:/bin" HOME="${HOME_DIR}" \
+    bash "${ROOT}/ops/cs-image-prune" --nope 2>&1) && status=0 || status=$?
+[[ "${status}" -ne 0 ]] || fail "unknown option should fail: ${output}"
+assert_contains "unknown option is named" "${output}" "unknown option"
+
+CS_PRUNE_UNTIL_HOURS=0
+output=$(env -i PATH="${STUBS}:/usr/bin:/bin" HOME="${HOME_DIR}" \
+    CS_PRUNE_UNTIL_HOURS=0 \
+    bash "${ROOT}/ops/cs-image-prune" --dry-run 2>&1) && status=0 || status=$?
+[[ "${status}" -ne 0 ]] || fail "until 0 should fail: ${output}"
+assert_contains "until 0 is rejected" "${output}" "invalid CS_PRUNE_UNTIL_HOURS"
+unset CS_PRUNE_UNTIL_HOURS
+
+service=$(cat "${ROOT}/ops/systemd/cs-image-prune.service")
+timer=$(cat "${ROOT}/ops/systemd/cs-image-prune.timer")
+assert_contains "service runs the prune" "${service}" "ExecStart=%h/.local/bin/cs-image-prune"
+assert_contains "service is a oneshot" "${service}" "Type=oneshot"
+assert_contains "service is nice" "${service}" "Nice=10"
+assert_contains "service journal name" "${service}" "SyslogIdentifier=cs-image-prune"
+assert_eq "service is a user unit" "0" "$(grep -c '^User=' "${ROOT}/ops/systemd/cs-image-prune.service" || true)"
+assert_contains "timer is Sunday morning Pacific" "${timer}" \
+    "OnCalendar=Sun *-*-* 05:30:00 America/Los_Angeles"
+assert_contains "timer survives a missed Sunday" "${timer}" "Persistent=true"
+assert_contains "timer delays off the minute" "${timer}" "RandomizedDelaySec=15min"
+assert_contains "timer starts the prune service" "${timer}" "Unit=cs-image-prune.service"
+assert_contains "timer installs for the user" "${timer}" "WantedBy=timers.target"
+if command -v systemd-analyze >/dev/null 2>&1; then
+    systemd-analyze calendar -- 'Sun *-*-* 05:30:00 America/Los_Angeles' >/dev/null
+fi
+
+boot=$(cat "${ROOT}/ops/bootstrap-vps.sh")
+assert_contains "bootstrap installs the prune script" "${boot}" \
+    '"${home}/.local/bin/cs-image-prune"'
+assert_contains "bootstrap enables the prune timer" "${boot}" \
+    "user_systemctl enable --now cs-image-prune.timer"
+assert_contains "bootstrap reports the prune in the plan" "${boot}" \
+    "Image prune: cs-image-prune.timer, Sundays 05:30 America/Los_Angeles"
+assert_contains "bootstrap turns the prune off with the rollout" "${boot}" \
+    "Image prune: off (CS_UPDATE=0)"
+
+DEBIAN13="${WORK}/os-release"
+BASH_BIN=$(command -v bash)
+printf 'ID=debian\nVERSION_ID="13"\n' > "${DEBIAN13}"
+set +e
+output=$(env -i PATH="/var/empty" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 \
+    "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --dry-run 2>&1)
+status=$?
+set -e
+[[ "${status}" -eq 0 ]] || fail "bootstrap dry-run: ${output}"
+assert_contains "plan names the weekly prune" "${output}" \
+    "Image prune: cs-image-prune.timer, Sundays 05:30 America/Los_Angeles, dangling images and unused registry images older than 14 days"
+set +e
+output=$(env -i PATH="/var/empty" CS_OS_RELEASE="${DEBIAN13}" CS_SSH_PORT=22 CS_UPDATE=0 \
+    "${BASH_BIN}" "${ROOT}/ops/bootstrap-vps.sh" --user cstest193c --dry-run 2>&1)
+status=$?
+set -e
+[[ "${status}" -eq 0 ]] || fail "bootstrap dry-run with updates off: ${output}"
+assert_contains "plan turns the prune off" "${output}" "Image prune: off (CS_UPDATE=0)"
+
+readme=$(cat "${ROOT}/README.md")
+assert_contains "readme documents the weekly prune" "${readme}" "cs-image-prune"
+assert_contains "readme names Sunday morning" "${readme}" "Sundays at 05:30 America/Los_Angeles"
+assert_contains "readme names the maintenance lock" "${readme}" "cs-image-prune"
+
+bash -n "${ROOT}/ops/cs-image-prune"
+if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck -S warning "${ROOT}/ops/cs-image-prune" "${ROOT}/tests/image_prune_test.sh"
+fi
+
+printf 'image prune tests passed\n'

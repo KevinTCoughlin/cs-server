@@ -33,7 +33,7 @@ jobs:
         with:
           version: v0.11.0
           scandir: .
-          additional_files: entrypoint.sh install.sh ops/cs-server ops/cs ops/cs-reboot-if-idle ops/cs-server-offsite ops/cs-restore-test ops/cs-server-update ops/needrestart-reboot-flag ops/sandbox/apply-sandbox.sh ops/sandbox/audit/cs-exec-check
+          additional_files: entrypoint.sh install.sh ops/cs-server ops/cs ops/cs-reboot-if-idle ops/cs-server-offsite ops/cs-restore-test ops/cs-server-update ops/cs-image-prune ops/needrestart-reboot-flag ops/sandbox/apply-sandbox.sh ops/sandbox/audit/cs-exec-check
 
       - name: Run script tests
         run: |
@@ -59,6 +59,7 @@ jobs:
           bash tests/server_health_test.sh
           bash tests/version_check_test.sh
           bash tests/update_test.sh
+          bash tests/image_prune_test.sh
           bash tests/restart_idle_test.sh
           bash tests/backup_test.sh
           bash tests/backup_docker_test.sh

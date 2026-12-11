@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- **Weekly Podman image prune.** `cs-image-prune` and a user timer (Sundays 05:30 America/Los_Angeles) remove dangling images and unused registry images older than 14 days. A container, a Quadlet reference, a `localhost/` build, or the newest previous release tag (`1.5.0` while `1.6.0` is in use) keeps the image. The script takes the same maintenance lock as `cs-server-update`. `CS_UPDATE=0` removes the timer with the rollout timer
 - **HLDS sandbox for a VPS.** `ops/sandbox/` and `ops/bootstrap-vps.sh --sandbox` (`CS_SANDBOX=1`) install Quadlet drop-ins (`/tmp` and `/dev/shm` noexec, `ReadOnlyTmpfs=false`, `PidsLimit=128`), an nftables egress table for the game user, and audit alerts for unexpected execs in the containers. The rules file keeps `@CS_UID@`, `@HOST_IP@`, `@RESOLVERS@` and `@GITHUB_GIT_V4@` until apply time. Bootstrap still rewrites `50-cs-hardening.rules`; the new rules are `55-cs-sandbox.rules`. A second apply that finds the same files does not restart a server, does not reload nftables, and does not arm the 5-minute auto-revert. A server with players is not restarted. The flag is off unless you pass it
 
 ### Fixed

@@ -401,9 +401,9 @@ stamp_path() {
     printf '%s/%s-%s\n' "${dir}" "$1" "$(clock_day)"
 }
 
-# Shared with cs-reboot-if-idle and cs-server-update so a rollout, an idle
-# restart, and an idle reboot cannot run at the same time. CS_MAINTENANCE_LOCK
-# overrides the path (tests).
+# Shared with cs-reboot-if-idle, cs-server-update, and cs-image-prune so a
+# rollout, an image prune, an idle restart, and an idle reboot cannot run at
+# the same time. CS_MAINTENANCE_LOCK overrides the path (tests).
 take_lock() {
     local path="${CS_MAINTENANCE_LOCK:-/run/lock/cs-server-maintenance.lock}" dir
     dir=$(dirname "${path}")

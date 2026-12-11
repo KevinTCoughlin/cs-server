@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
+#
+# Sunday 05:30 America/Los_Angeles, inside the morning maintenance window.
+# Persistent=true: a VPS that was off on Sunday still prunes after it boots,
+# because the point of this timer is disk space. RandomizedDelaySec keeps the
+# run off the exact minute. The script holds the maintenance lock, so it
+# waits out a rollout instead of overlapping one.
+
+[Unit]
+Description=Weekly prune of unused Podman images
+
+[Timer]
+OnCalendar=Sun *-*-* 05:30:00 America/Los_Angeles
+RandomizedDelaySec=15min
+Persistent=true
+Unit=cs-image-prune.service
+
+[Install]
+WantedBy=timers.target
