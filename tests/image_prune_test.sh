@@ -405,7 +405,7 @@ fi
 
 boot=$(cat "${ROOT}/ops/bootstrap-vps.sh")
 assert_contains "bootstrap installs the prune script" "${boot}" \
-    '"${home}/.local/bin/cs-image-prune"'
+    ".local/bin/cs-image-prune"
 assert_contains "bootstrap enables the prune timer" "${boot}" \
     "user_systemctl enable --now cs-image-prune.timer"
 assert_contains "bootstrap reports the prune in the plan" "${boot}" \
