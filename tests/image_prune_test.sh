@@ -256,8 +256,19 @@ if [[ "$1" == "image" && "$2" == "prune" ]]; then
     printf 'Total reclaimed space: 1MB\n'
     exit 0
 fi
+if [[ "$1" == "untag" ]]; then
+    exit 0
+fi
 if [[ "$1" == "rmi" ]]; then
     printf '%s\n' "$*" >> "${RMI_LOG}"
+    # Real podman refuses to remove an Id that still has two names
+    # (containers/common libimage, removeRecursive).
+    id="${*: -1}"
+    if grep -qxF "${id}" "${TWO_NAME_IDS}" 2>/dev/null &&
+        ! grep -q "^untag -- ${id} " "${PODMAN_LOG}"; then
+        printf 'Error: unable to delete image "%s" by digest with more than one tag: please force removal\n' "${id}" >&2
+        exit 125
+    fi
     exit 0
 fi
 printf 'unexpected podman: %s\n' "$*" >&2
@@ -276,7 +287,7 @@ run_prune() {
     set +e
     output=$(env -i PATH="${STUBS}:/usr/bin:/bin" HOME="${HOME_DIR}" \
         PODMAN_LOG="${WORK}/podman.log" RMI_LOG="${WORK}/rmi.log" \
-        IMAGES_JSON="${IMAGES_FILE}" \
+        IMAGES_JSON="${IMAGES_FILE}" TWO_NAME_IDS="${WORK}/two-name-ids" \
         PS_ALL="${PS_ALL_FILE}" PS_RUNNING="${PS_RUNNING_FILE}" \
         CS_QUADLET_DIR="${QUAD}" CS_PRUNE_CONFIG_DIRS="" \
         CS_PRUNE_NOW="${NOW}" CS_MAINTENANCE_LOCK="${LOCK}" \
@@ -437,8 +448,16 @@ assert_contains "rows keep the running release" "${output}" \
 assert_contains "rows keep the previous release" "${output}" \
     "keep ghcr.io/kevintcoughlin/cs-server:1.5.0 (newest previous release)"
 
+printf 'sha256:%s\n' "$(printf 'c%.0s' {1..64})" > "${WORK}/two-name-ids"
 run_prune
 [[ "${status}" -eq 0 ]] || fail "rows prune: ${output}"
+assert_contains "an image with two tags is removed" "${output}" \
+    "removed ghcr.io/kevintcoughlin/cs-server:latest, ghcr.io/kevintcoughlin/cs-server:1.4.0 (sha256:cccccccccccc"
+assert_eq "only the image with two tags is untagged" "1" "$(grep -c '^untag ' "${WORK}/podman.log")"
+assert_contains "the extra name comes off by Id before the removal" "$(cat "${WORK}/podman.log")" \
+    "untag -- sha256:$(printf 'c%.0s' {1..64}) ghcr.io/kevintcoughlin/cs-server:1.4.0"
+assert_not_contains "rmi is never forced" "$(cat "${WORK}/podman.log")" "rmi -f"
+assert_not_contains "rmi is never forced (long flag)" "$(cat "${WORK}/podman.log")" "--force"
 assert_eq "an image with two tags is deleted once" "1" \
     "$(grep -c '^rmi -- sha256:cccccccccccc' "${WORK}/rmi.log")"
 assert_contains "rows prune counts the image once" "${output}" "freed 2.00 GiB"

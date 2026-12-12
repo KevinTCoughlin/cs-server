@@ -526,7 +526,7 @@ PY
 apply_plan() {
     local kind="" a="" b="" c="" pretty="" out="" id="" size="" refs=""
     local dangling_bytes=0 failed=0 freed=0
-    local -a rm_id=() rm_size=() rm_refs=()
+    local -a rm_id=() rm_size=() rm_refs=() names=()
 
     if ((DRY)); then
         log "would run: podman image prune -f"
@@ -591,6 +591,20 @@ apply_plan() {
             log "would remove ${pretty} (${id}, $(format_bytes "${size}"))"
             freed=$((freed + size))
             continue
+        fi
+        # podman rmi refuses an Id that still has two names ("unable to
+        # delete image ... with more than one tag: please force removal").
+        # Take the extra names off this Id first, then remove it by Id.
+        # Never --force: that also removes containers. untag always gets at
+        # least one name here; with none it would strip every name.
+        IFS=',' read -r -a names <<< "${refs}"
+        if ((${#names[@]} > 1)); then
+            if ! out=$("${RUNTIME}" untag -- "${id}" "${names[@]:1}" 2>&1); then
+                log "error: could not untag ${pretty} (${id})"
+                printf '%s\n' "${out}"
+                failed=1
+                continue
+            fi
         fi
         if out=$("${RUNTIME}" rmi -- "${id}" 2>&1); then
             log "removed ${pretty} (${id}, $(format_bytes "${size}"))"
