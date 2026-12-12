@@ -305,6 +305,7 @@ run_prune() {
         STUB_FAIL="${STUB_FAIL:-}" \
         PS_ALL="${PS_ALL_FILE}" PS_RUNNING="${PS_RUNNING_FILE}" \
         CS_QUADLET_DIR="${QUAD}" CS_PRUNE_CONFIG_DIRS="" \
+        CS_UPDATE_STATE_DIR="${WORK}/update-state" \
         CS_PRUNE_NOW="${NOW}" CS_MAINTENANCE_LOCK="${LOCK}" \
         CS_PRUNE_UNTIL_HOURS="${CS_PRUNE_UNTIL_HOURS:-336}" \
         bash "${ROOT}/ops/cs-image-prune" "${extra[@]}" 2>&1)
@@ -479,6 +480,9 @@ listing += rows("9", ["ghcr.io/example/other:latest"], 40)
 # Held by a build container: counted in the listing, absent from podman ps -a.
 listing += rows("a1", [], 3, containers=1)
 listing += rows("b2", ["ghcr.io/example/builder:1"], 40, containers=1)
+# The build the last rollout replaced. cs-server-update pulled it as :main and
+# never gave it another tag, so it has no name now. Nothing runs it.
+listing += rows("c3", [], 9)
 listing += rows("1", [], 3)
 listing += rows("2", [], 3)
 with open(path, "w", encoding="utf-8") as fh:
@@ -522,7 +526,7 @@ assert_eq "an image with two tags is planned once" "1" \
     "$(grep -c 'would remove .*cs-server:1.4.0' <<< "${output}")"
 assert_contains "an image with two tags names both" "${output}" \
     "would remove ghcr.io/kevintcoughlin/cs-server:latest, ghcr.io/kevintcoughlin/cs-server:1.4.0 (sha256:cccccccccccc"
-assert_contains "an image with two tags is counted once" "${output}" "would free 5.00 GiB"
+assert_contains "an image with two tags is counted once" "${output}" "would free 6.00 GiB"
 assert_contains "an untagged image a container uses is kept" "${output}" \
     "keep sha256:ffffffffffff"
 assert_not_contains "an untagged image a container uses is not reported as removed" "${output}" \
@@ -555,7 +559,7 @@ assert_not_contains "rmi is never forced" "$(cat "${WORK}/podman.log")" "rmi -f"
 assert_not_contains "rmi is never forced (long flag)" "$(cat "${WORK}/podman.log")" "--force"
 assert_eq "an image with two tags is deleted once" "1" \
     "$(grep -c '^rmi -- sha256:cccccccccccc' "${WORK}/rmi.log")"
-assert_contains "rows prune counts the image once" "${output}" "freed 5.00 GiB"
+assert_contains "rows prune counts the image once" "${output}" "freed 6.00 GiB"
 assert_not_contains "rows prune does not claim the image a container uses" "${output}" \
     "removed dangling sha256:ffffffffffff"
 assert_not_contains "rows prune keeps the digest pin" "$(cat "${WORK}/rmi.log")" "sha256:eeeeeeeeeeee"
@@ -571,7 +575,7 @@ assert_contains "the pin is the reason" "${output}" "1111 (quadlet)"
 assert_contains "the blanket prune is named as skipped" "${output}" "not running podman image prune -f"
 assert_not_contains "the blanket prune is not planned" "${output}" "would run: podman image prune -f"
 assert_contains "another untagged image still goes" "${output}" "would remove untagged (sha256:222222222222"
-assert_contains "the pinned image is not counted" "${output}" "would free 4.00 GiB"
+assert_contains "the pinned image is not counted" "${output}" "would free 5.00 GiB"
 run_prune
 [[ "${status}" -eq 0 ]] || fail "pinned untagged prune: ${output}"
 assert_eq "podman image prune is not run over a pinned untagged image" "0" \
@@ -583,6 +587,35 @@ assert_not_contains "the pinned untagged image is not removed" "$(cat "${WORK}/r
 assert_not_contains "the in-use untagged image is not removed" "$(cat "${WORK}/rmi.log")" \
     "sha256:ffffffffffff"
 assert_eq "an untagged image is never untagged" "1" "$(grep -c '^untag ' "${WORK}/podman.log")"
+
+# After a rollout on the main channel: the unit file names the new build, and
+# only cs-server-update's rollback file names the one it replaced.
+rm "${QUAD}/held.container"
+mkdir -p "${WORK}/update-state/http"
+printf 'ghcr.io/kevintcoughlin/cs-server:sha-c3c3c3c@sha256:%scd\n' \
+    "$(printf 'c3%.0s' {1..31})" > "${WORK}/update-state/scoutzknivez.image"
+# A cached API body is not a rollback file, whatever it mentions.
+printf '{"sha": "sha256:%sd"}\n' "$(printf '2%.0s' {1..63})" > "${WORK}/update-state/http/commit.body"
+run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "rollback file dry-run: ${output}"
+assert_contains "the build a rollback file names is kept" "${output}" "keep sha256:c3c3c3c3c3c3"
+assert_contains "the rollback file is the reason" "${output}" "c3 (rollback)"
+assert_contains "the blanket prune is skipped for a rollback image" "${output}" \
+    "not running podman image prune -f"
+assert_contains "an untagged image no file names goes by Id" "${output}" \
+    "would remove untagged (sha256:111111111111"
+assert_contains "the http cache does not keep an image" "${output}" \
+    "would remove untagged (sha256:222222222222"
+assert_contains "the rollback image is not counted" "${output}" "would free 5.00 GiB"
+run_prune
+[[ "${status}" -eq 0 ]] || fail "rollback file prune: ${output}"
+assert_eq "podman image prune is not run over a rollback image" "0" \
+    "$(grep -c '^image prune' "${WORK}/podman.log" || true)"
+assert_not_contains "the rollback image is not removed" "$(cat "${WORK}/rmi.log")" \
+    "sha256:c3c3c3c3c3c3"
+assert_contains "the unnamed untagged images are removed by Id" "$(cat "${WORK}/rmi.log")" \
+    "rmi -- sha256:111111111111"
+rm -r "${WORK}/update-state"
 
 IMAGES_FILE="${FIRST_IMAGES}"
 PS_ALL_FILE="${FIRST_PS_ALL}"
