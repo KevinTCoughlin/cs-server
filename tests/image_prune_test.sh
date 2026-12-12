@@ -425,6 +425,9 @@ listing += rows("d", ["docker.io/library/debian@sha256:" + "9" * 64], 40)
 listing += rows("e", [repo + "@sha256:" + "e" * 63 + "d"], 20)
 # :main moved on while a server still runs this build: no name, one container.
 listing += rows("f", [], 20)
+# Named only by unit files that are reached through a symlink.
+listing += rows("3", ["ghcr.io/example/sidecar:2"], 40)
+listing += rows("4", ["ghcr.io/example/proxy:1"], 40)
 listing += rows("1", [], 3)
 listing += rows("2", [], 3)
 with open(path, "w", encoding="utf-8") as fh:
@@ -435,9 +438,18 @@ printf 'ghcr.io/kevintcoughlin/cs-server@sha256:%sd|ffffffffffff\n' \
     "$(printf 'f%.0s' {1..63})" >> "${PS_ALL_FILE}"
 printf '[Container]\nImage=ghcr.io/kevintcoughlin/cs-server:sha-eeeeeee@sha256:%sd\n' \
     "$(printf 'e%.0s' {1..63})" > "${QUAD}/stopped.container"
+mkdir -p "${WORK}/units-elsewhere/more"
+printf '[Container]\nImage=ghcr.io/example/sidecar:2\n' > "${WORK}/units-elsewhere/sidecar.container"
+printf '[Container]\nImage=ghcr.io/example/proxy:1\n' > "${WORK}/units-elsewhere/more/proxy.container"
+ln -s "${WORK}/units-elsewhere/sidecar.container" "${QUAD}/sidecar.container"
+ln -s "${WORK}/units-elsewhere/more" "${QUAD}/more"
 
 run_prune --dry-run
 [[ "${status}" -eq 0 ]] || fail "rows dry-run: ${output}"
+assert_contains "a symlinked unit file still names its image" "${output}" \
+    "keep ghcr.io/example/sidecar:2 (quadlet)"
+assert_contains "a symlinked unit directory still names its image" "${output}" \
+    "keep ghcr.io/example/proxy:1 (quadlet)"
 assert_eq "an image with two tags is planned once" "1" \
     "$(grep -c 'would remove .*cs-server:1.4.0' <<< "${output}")"
 assert_contains "an image with two tags names both" "${output}" \

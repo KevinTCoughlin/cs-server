@@ -128,11 +128,12 @@ collect_config() {
     for dir in "${dirs[@]}"; do
         [[ -d "${dir}" ]] || continue
         # Byte units. `-size -1M` rounds a small file up to 1M and then
-        # matches nothing (findutils size rounding).
+        # matches nothing (findutils size rounding). -L: Quadlet reads unit
+        # files and directories through symlinks, so the scan does too.
         while IFS= read -r -d '' f; do
             printf '\n' >> "${config_file}"
             cat "${f}" >> "${config_file}" || true
-        done < <(find "${dir}" -type f -size -1048577c -print0 2>/dev/null || true)
+        done < <(find -L "${dir}" -type f -size -1048577c -print0 2>/dev/null || true)
     done
 }
 
