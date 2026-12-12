@@ -18,9 +18,10 @@
 # path. The same tree is mounted at /maps-local for both containers.
 #
 # FastDL does not get those file mounts. fastdl.sh builds a serve tree that
-# adds a host file only when maps/manifest.tsv marks it fastdl=yes. The four
-# climb maps from that change stay off FastDL, and so does every other
-# fastdl=no row.
+# adds a host file when maps/manifest.tsv marks the row fastdl=yes (public
+# redistribution) or hostdl=yes (this server's own download URL). A fastdl=no
+# row without hostdl=yes stays off the sidecar. The climb maps stay off.
+# hostdl does not put a map in the image, the git repo, or GitHub Pages.
 #
 #   overlay-host-maps.sh quadlet-block [--fastdl]
 #   overlay-host-maps.sh volumes --host DIR --game NAME --prefix PREFIX
@@ -36,6 +37,8 @@ set -euo pipefail
 MAPS_UNIT_PREFIX="${MAPS_UNIT_PREFIX:-%h/cs-maps}"
 MAPS_CLEARED=" "
 MAPS_CLEARED_EXTRAS=" "
+MAPS_HOSTDL=" "
+MAPS_HOSTDL_EXTRAS=" "
 MAPS_MANIFEST_LOADED=0
 
 maps_die() {
@@ -93,7 +96,7 @@ maps_valid_rel() {
 
 maps_load_manifest() {
     [[ "${MAPS_MANIFEST_LOADED}" -eq 1 ]] && return 0
-    local manifest="${MAPS_MANIFEST:-}" row name extras fastdl extra
+    local manifest="${MAPS_MANIFEST:-}" row name extras fastdl hostdl extra
     local -a extra_list=()
     if [[ -z "${manifest}" && -f /usr/local/share/cs-server/maps-manifest.tsv ]]; then
         manifest=/usr/local/share/cs-server/maps-manifest.tsv
@@ -104,18 +107,33 @@ maps_load_manifest() {
     [[ -f "${manifest}" ]] || maps_die "manifest not found: ${manifest}" || return 1
     MAPS_CLEARED=" "
     MAPS_CLEARED_EXTRAS=" "
+    MAPS_HOSTDL=" "
+    MAPS_HOSTDL_EXTRAS=" "
     while IFS= read -r row || [[ -n "${row}" ]]; do
         # A non-whitespace separator: IFS=tab would fold an empty column away.
-        IFS=$'\037' read -r name _url _sum _license _attr extras fastdl <<< "${row//$'\t'/$'\037'}"
+        # hostdl is optional. A row that stops at fastdl leaves it empty.
+        IFS=$'\037' read -r name _url _sum _license _attr extras fastdl hostdl <<< "${row//$'\t'/$'\037'}"
         [[ -z "${name}" || "${name}" == \#* ]] && continue
-        [[ "${fastdl:-no}" == yes ]] || continue
-        MAPS_CLEARED+="${name} "
+        if [[ "${fastdl:-no}" == yes ]]; then
+            MAPS_CLEARED+="${name} "
+        fi
+        if [[ "${hostdl:-no}" == yes ]]; then
+            MAPS_HOSTDL+="${name} "
+        fi
+        if [[ "${fastdl:-no}" != yes && "${hostdl:-no}" != yes ]]; then
+            continue
+        fi
         [[ -n "${extras}" && "${extras}" != "-" ]] || continue
         extra_list=()
         IFS=',' read -r -a extra_list <<< "${extras}"
         for extra in "${extra_list[@]}"; do
             [[ -n "${extra}" ]] || continue
-            MAPS_CLEARED_EXTRAS+="${extra} "
+            if [[ "${fastdl:-no}" == yes ]]; then
+                MAPS_CLEARED_EXTRAS+="${extra} "
+            fi
+            if [[ "${hostdl:-no}" == yes ]]; then
+                MAPS_HOSTDL_EXTRAS+="${extra} "
+            fi
         done
     done < "${manifest}"
     MAPS_MANIFEST_LOADED=1
@@ -125,9 +143,8 @@ maps_cleared_name() {
     [[ "${MAPS_CLEARED}" == *" ${1} "* ]]
 }
 
-# A host file may be published only when its row is fastdl=yes, or it is an
-# extra of such a row. Anything else, including a file the manifest does not
-# mention, stays off FastDL.
+# Public redistribution. A host file is on the published allowlist only when
+# its row is fastdl=yes, or it is an extra of such a row.
 maps_fastdl_allows() {
     local rel=$1 name
     maps_load_manifest || return 1
@@ -140,6 +157,26 @@ maps_fastdl_allows() {
             ;;
     esac
     [[ "${MAPS_CLEARED_EXTRAS}" == *" ${rel} "* ]]
+}
+
+# The operator's sidecar. fastdl=yes still serves. hostdl=yes serves this
+# server's own download URL without clearing the map for an image or Pages.
+# A file the manifest does not list stays off.
+maps_sidecar_allows() {
+    local rel=$1 name
+    if maps_fastdl_allows "${rel}"; then
+        return 0
+    fi
+    maps_load_manifest || return 1
+    case "${rel}" in
+        maps/*)
+            name=$(maps_name_of "${rel##*/}")
+            [[ -n "${name}" ]] || return 1
+            [[ "${MAPS_HOSTDL}" == *" ${name} "* ]]
+            return
+            ;;
+    esac
+    [[ "${MAPS_HOSTDL_EXTRAS}" == *" ${rel} "* ]]
 }
 
 # Print one relative path per line. Symlinks that leave the tree are dropped.
@@ -198,6 +235,10 @@ maps_apply_game() {
         maps_die "${MAPS_LOCAL}/maps has no .bsp files. Populate ~/cs-maps with: just fetch-maps-host" || return 1
     fi
     while IFS= read -r rel; do
+        # Placeholder meshes are mounted writable below, not as game files.
+        case "${rel}" in
+            nav/*.nav) continue ;;
+        esac
         if ! maps_valid_rel "${rel}"; then
             case "/${rel}/" in
                 */../*)
@@ -265,7 +306,7 @@ maps_add_host_file() {
 }
 
 # Print the directory busybox httpd should serve. Image files stay. A host
-# file is added only when the manifest clears it.
+# file is added when its row is fastdl=yes or hostdl=yes.
 maps_stage_fastdl() {
     local rel name dir needed wad
     local -a dirs=(maps sound sprites models gfx overviews)
@@ -289,7 +330,7 @@ maps_stage_fastdl() {
     needed=" "
     while IFS= read -r rel; do
         maps_valid_rel "${rel}" || continue
-        if maps_fastdl_allows "${rel}"; then
+        if maps_sidecar_allows "${rel}"; then
             case "${rel}" in
                 */*) needed+="${rel%%/*} " ;;
             esac
@@ -320,7 +361,7 @@ maps_stage_fastdl() {
     done
     while IFS= read -r rel; do
         maps_valid_rel "${rel}" || continue
-        maps_fastdl_allows "${rel}" || continue
+        maps_sidecar_allows "${rel}" || continue
         maps_add_host_file "${rel}"
     done < <(maps_list_host "${MAPS_LOCAL}")
 
@@ -331,6 +372,30 @@ maps_stage_fastdl() {
     done
     shopt -u nullglob
     printf '%s\n' "${MAPS_STAGE}"
+}
+
+# A host bsp that did not ship a mesh. The file is created empty (mode 666)
+# and mounted writable, without :ro, over maps/<name>.nav. The container user
+# is not the host owner, and a read-only root cannot replace a symlink, so
+# ZBot writes this file in place. A maps/<name>.nav that already exists is
+# the mesh from the archive and stays on the read-only file mount.
+maps_ensure_nav_file() {
+    local host=$1 name=$2 path
+    path="${host}/nav/${name}.nav"
+    if [[ -e "${path}" && ! -f "${path}" ]]; then
+        maps_die "${path} exists and is not a file" || return 1
+    fi
+    mkdir -p "${host}/nav"
+    if [[ ! -e "${path}" ]]; then
+        : > "${path}"
+    fi
+    chmod 666 "${path}"
+}
+
+maps_nav_volume() {
+    local prefix=$1 game=$2 name=$3
+    printf 'Volume=%s/nav/%s.nav:/hlds/%s/maps/%s.nav:Z\n' \
+        "${prefix}" "${name}" "${game}" "${name}"
 }
 
 maps_quadlet_block() {
@@ -347,6 +412,7 @@ maps_quadlet_block() {
             fi
             printf 'Volume=%s/maps/%s.bsp:/hlds/cstrike/maps/%s.bsp:ro,Z\n' \
                 "${MAPS_UNIT_PREFIX}" "${name}" "${name}"
+            maps_nav_volume "${MAPS_UNIT_PREFIX}" cstrike "${name}"
         done < <(bash "${root}/scripts/movement-maps.sh")
     fi
     printf '%s\n' "Environment=MAPS_LOCAL=/maps-local"
@@ -375,6 +441,7 @@ maps_volume_block() {
             continue
         fi
         case "${rel}" in
+            nav/*.nav) continue ;;
             maps/*)
                 name=$(maps_name_of "${rel##*/}")
                 if [[ -n "${name}" ]] && maps_is_stock "${name}"; then
@@ -383,6 +450,19 @@ maps_volume_block() {
                 ;;
         esac
         printf 'Volume=%s/%s:/hlds/%s/%s:ro,Z\n' "${prefix}" "${rel}" "${game}" "${rel}"
+    done < <(maps_list_host "${host}")
+    while IFS= read -r rel; do
+        case "${rel}" in
+            maps/*.bsp) ;;
+            *) continue ;;
+        esac
+        name=$(maps_name_of "${rel##*/}")
+        [[ -n "${name}" ]] || continue
+        if [[ -f "${host}/maps/${name}.nav" ]]; then
+            continue
+        fi
+        maps_ensure_nav_file "${host}" "${name}" || return 1
+        maps_nav_volume "${prefix}" "${game}" "${name}"
     done < <(maps_list_host "${host}")
     printf '%s\n' "Environment=MAPS_LOCAL=/maps-local"
     printf '%s\n' "# maps-local: end"

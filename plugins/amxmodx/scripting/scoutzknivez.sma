@@ -38,6 +38,10 @@
 // `localinfo sk_bots 0` (set by BOTS=0) keeps bots off: server.cfg sets
 // bot_quota, and re-running it would otherwise bring them back on every map.
 //
+// `localinfo sk_hostname` (set by SERVER_HOSTNAME) is the browser title.
+// server.cfg and some mode cfgs set hostname, and this plugin execs them on
+// every map, so the title is applied again after those files.
+//
 // sk_switchmode <scoutz|knife|vanilla|match|climb|surf|auto> <mapcyclefile> [map]
 //   Server command (console/FIFO only). Announces the switch and changes level
 //   at the next round end, never mid-round. Without a map, the first map of
@@ -245,11 +249,21 @@ resolve_map_mode() {
     set_localinfo("sk_mapmode", g_szMapMode);
 }
 
+apply_server_hostname() {
+    new szHost[64];
+    // Set by entrypoint.sh from SERVER_HOSTNAME. Empty: leave the cfg title.
+    get_localinfo("sk_hostname", szHost, charsmax(szHost));
+    if (szHost[0] == 0)
+        return;
+    server_cmd("hostname ^"%s^"", szHost);
+}
+
 public exec_mode_cfg() {
     new szCfg[64];
     // Base settings first, then the mode's overrides (same command buffer,
     // so they run in this order). server.cfg is re-exec'd here because the
-    // engine does not run it again on changelevel.
+    // engine does not run it again on changelevel. SERVER_HOSTNAME is applied
+    // last so those files cannot replace it.
     server_cmd("exec server.cfg");
     if (equal(g_szMode, "auto")) {
         formatex(szCfg, charsmax(szCfg), "modes/%s.cfg", g_szMapMode);
@@ -259,6 +273,7 @@ public exec_mode_cfg() {
         if (bots_off()) {
             server_cmd("bot_quota 0");
         }
+        apply_server_hostname();
         log_amx("[SK] mode: auto -> %s (%s)", g_szMapMode, g_szMapName);
         return;
     }
@@ -275,6 +290,7 @@ public exec_mode_cfg() {
     if (bots_off()) {
         server_cmd("bot_quota 0");
     }
+    apply_server_hostname();
     log_amx("[SK] mode: %s%s", g_szMode, g_bGrenadeMap ? " (grenade pickups on)" : "");
 }
 

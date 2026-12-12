@@ -759,6 +759,10 @@ assert_contains "host bsp is a file mount" "${output}" \
     "Volume=${MAPS}/maps/kz_fromhost.bsp:/hlds/cstrike/maps/kz_fromhost.bsp:ro,Z"
 assert_contains "host sound is a file mount" "${output}" \
     "Volume=${MAPS}/sound/quake/horn.wav:/hlds/cstrike/sound/quake/horn.wav:ro,Z"
+assert_contains "host map without a nav gets a writable mesh mount" "${output}" \
+    "Volume=${MAPS}/nav/kz_fromhost.nav:/hlds/cstrike/maps/kz_fromhost.nav:Z"
+[[ -f "${MAPS}/nav/kz_fromhost.nav" ]] || fail "writable nav file was not created"
+assert_eq "writable nav is mode 666" "666" "$(mode_of "${MAPS}/nav/kz_fromhost.nav")"
 assert_contains "entrypoint is told about the tree" "${output}" "Environment=MAPS_LOCAL=/maps-local"
 mkdir -p "${HOME_DIR}/cs-maps/maps"
 printf 'x\n' > "${HOME_DIR}/cs-maps/maps/kz_fromhost.bsp"
@@ -772,6 +776,7 @@ side=$(cat "${HOME_DIR}/.config/containers/systemd/cs-server-fastdl.container")
 assert_contains "sidecar mounts the host tree" "${side}" "Volume=%h/cs-maps:/maps-local:ro,Z"
 assert_contains "sidecar is told to filter the tree" "${side}" "Environment=MAPS_LOCAL=/maps-local"
 assert_not_contains "sidecar does not file-mount the host bsp" "${side}" "/hlds/cstrike/maps/kz_fromhost.bsp"
+assert_not_contains "sidecar does not mount the writable nav" "${side}" "/hlds/cstrike/maps/kz_fromhost.nav"
 assert_contains "game unit still file-mounts the host bsp" "$(cat "${UNIT}")" \
     "kz_fromhost.bsp:/hlds/cstrike/maps/kz_fromhost.bsp"
 

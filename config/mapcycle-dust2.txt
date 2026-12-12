@@ -1,1 +1,7 @@
 de_dust2
+; de_dust2_xmas is pinned in maps/manifest.tsv (fastdl=no).
+; The published image does not contain it. Fetch it first:
+; just fetch-maps, then a MAP_POLICY=local build.
+; Dec 1 to Jan 6 is Nipper knife maps only, so this
+; defusal map stays on the Dust 2 rotation.
+de_dust2_xmas

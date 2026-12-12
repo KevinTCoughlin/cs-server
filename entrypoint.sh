@@ -126,6 +126,7 @@ LOGS="${LOGS:-1}"
 LOG_RETENTION_DAYS="${LOG_RETENTION_DAYS:-30}"
 LOGADDRESS="${LOGADDRESS:-}"
 SERVER_IP="${SERVER_IP:-}"
+SERVER_HOSTNAME="${SERVER_HOSTNAME:-}"
 # How long to wait for SERVER_IP to be on an interface before starting.
 SERVER_IP_WAIT="${SERVER_IP_WAIT:-30}"
 # Prometheus endpoint: off unless METRICS_PORT is set.
@@ -166,6 +167,20 @@ validate_filename() {
     local name="$1" value="$2"
     if [[ ! "${value}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
         echo "[entrypoint] ${name} must be a filename containing only letters, numbers, dot, underscore, or hyphen" >&2
+        exit 1
+    fi
+}
+
+# Browser title. Same alphabet as install.sh CS_HOSTNAME: no quotes, semicolons,
+# backslashes, newlines or other control characters, so it cannot close the
+# cvar or start another console command. Empty leaves server.cfg's hostname.
+validate_server_hostname() {
+    local value="$1"
+    # "]" first and "-" last keep them literal inside the bracket expression.
+    # The pattern is a variable: a literal "(" inside [[ =~ ]] is a syntax error.
+    local re='^[][A-Za-z0-9 ()|#!.,:@&+_-]{1,63}$'
+    if [[ ! "${value}" =~ ${re} ]]; then
+        echo "[entrypoint] SERVER_HOSTNAME must be 1 to 63 letters, digits, spaces and []()|#!.,:@&+_- (no quotes, semicolons or control characters)" >&2
         exit 1
     fi
 }
@@ -233,6 +248,9 @@ validate_filename "MAP" "${MAP}"
 validate_filename "MAPCYCLE" "${MAPCYCLE}"
 validate_url "FASTDL_URL" "${FASTDL_URL}"
 validate_ipv4 "SERVER_IP" "${SERVER_IP}"
+if [[ -n "${SERVER_HOSTNAME}" ]]; then
+    validate_server_hostname "${SERVER_HOSTNAME}"
+fi
 if [[ -n "${GSLT}" && ! "${GSLT}" =~ ^[A-Fa-f0-9]{32}$ ]]; then
     echo "[entrypoint] GSLT must be a 32-character hex Steam game server token" >&2
     exit 1
@@ -462,6 +480,14 @@ else
     IP_ARGS=()
 fi
 
+# After every exec of server.cfg. The mode plugin reads sk_hostname and sets
+# hostname again once that file (and the mode cfg) have run, because those
+# files set hostname and they run on every map.
+HOSTNAME_ARGS=()
+if [[ -n "${SERVER_HOSTNAME}" ]]; then
+    HOSTNAME_ARGS=(+localinfo sk_hostname "${SERVER_HOSTNAME}" +hostname "${SERVER_HOSTNAME}")
+fi
+
 # After the cfg execs, so a file cannot clear a token or a match password.
 GSLT_ARGS=()
 if [[ -n "${GSLT}" ]]; then
@@ -509,6 +535,7 @@ HLDS_ARGS=(
     +mapcyclefile "${MAPCYCLE}"
     "${MODE_ARGS[@]}"
     +exec server.cfg
+    "${HOSTNAME_ARGS[@]}"
     "${DOD_EXEC_ARGS[@]}"
     +exec banned.cfg
     +exec listip.cfg

@@ -30,14 +30,23 @@ Volume=%h/.config/cs-server-movement/modes:/hlds/cstrike/modes:ro,Z
 # maps-local: begin
 Volume=%h/cs-maps:/maps-local:ro,Z
 Volume=%h/cs-maps/maps/kz_man_everest.bsp:/hlds/cstrike/maps/kz_man_everest.bsp:ro,Z
+Volume=%h/cs-maps/nav/kz_man_everest.nav:/hlds/cstrike/maps/kz_man_everest.nav:Z
 Volume=%h/cs-maps/maps/bkz_goldbhop.bsp:/hlds/cstrike/maps/bkz_goldbhop.bsp:ro,Z
+Volume=%h/cs-maps/nav/bkz_goldbhop.nav:/hlds/cstrike/maps/bkz_goldbhop.nav:Z
 Volume=%h/cs-maps/maps/bkz_toonworld.bsp:/hlds/cstrike/maps/bkz_toonworld.bsp:ro,Z
+Volume=%h/cs-maps/nav/bkz_toonworld.nav:/hlds/cstrike/maps/bkz_toonworld.nav:Z
 Volume=%h/cs-maps/maps/kz_climbers_b01.bsp:/hlds/cstrike/maps/kz_climbers_b01.bsp:ro,Z
+Volume=%h/cs-maps/nav/kz_climbers_b01.nav:/hlds/cstrike/maps/kz_climbers_b01.nav:Z
 Volume=%h/cs-maps/maps/surf_ski_5.bsp:/hlds/cstrike/maps/surf_ski_5.bsp:ro,Z
+Volume=%h/cs-maps/nav/surf_ski_5.nav:/hlds/cstrike/maps/surf_ski_5.nav:Z
 Volume=%h/cs-maps/maps/surf_nice_fly_4.bsp:/hlds/cstrike/maps/surf_nice_fly_4.bsp:ro,Z
+Volume=%h/cs-maps/nav/surf_nice_fly_4.nav:/hlds/cstrike/maps/surf_nice_fly_4.nav:Z
 Volume=%h/cs-maps/maps/surf_srventer.bsp:/hlds/cstrike/maps/surf_srventer.bsp:ro,Z
+Volume=%h/cs-maps/nav/surf_srventer.nav:/hlds/cstrike/maps/surf_srventer.nav:Z
 Volume=%h/cs-maps/maps/surf_nice_fly.bsp:/hlds/cstrike/maps/surf_nice_fly.bsp:ro,Z
+Volume=%h/cs-maps/nav/surf_nice_fly.nav:/hlds/cstrike/maps/surf_nice_fly.nav:Z
 Volume=%h/cs-maps/maps/surf_colorama_beta.bsp:/hlds/cstrike/maps/surf_colorama_beta.bsp:ro,Z
+Volume=%h/cs-maps/nav/surf_colorama_beta.nav:/hlds/cstrike/maps/surf_colorama_beta.nav:Z
 Environment=MAPS_LOCAL=/maps-local
 # maps-local: end
 # Writable, and not executable: a payload dropped in the state volume cannot run.

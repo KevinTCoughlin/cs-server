@@ -522,7 +522,8 @@ Edit files in `config/` — they're bind-mounted into the container:
 |------|---------|
 | `config/server.cfg` | Settings shared by every mode (rates, bots, limits, hostname) |
 | `config/mapcycle.txt` | Map rotation: `scoutzknivez`, `scoutzknivez_2k`, `scoutzknivez_bender`, `fy_iceworld`, `cs_winter_assault` |
-| `config/mapcycle-dust2.txt` | Dust 2 rotation (classic de_dust2) |
+| `config/mapcycle-dust2.txt` | Dust 2 rotation: classic `de_dust2` and `de_dust2_xmas` |
+| `config/mapcycle-dust2-xmas.txt` | `de_dust2_xmas` only, for a 24/7 Christmas Dust 2 server |
 | `config/mapcycle-nipper.txt` | Nipper Friday (knife mode) rotation |
 | `config/mapcycle-nipper-xmas.txt` | Nipper Friday Christmas rotation (Dec 1 to Jan 6) |
 | `config/mapcycle-climb.txt` | Climb mode (KZ) rotation |
@@ -543,6 +544,38 @@ just fetch-maps && just build    # MAP_POLICY=local, the compose and Apple conta
 `fy_iceworld` needs `de_vegas.wad` from the same zip (the `lv_marble` texture). The fetch writes that wad and a `fy_iceworld.res` that lists it, so clients download the wad with the map. Its other textures and the `snow` sky ship with Counter-Strike. `cs_winter_assault` uses stock wads, the stock `snowlake_` sky, and stock sounds and models. Neither archive includes a bot `.nav`. The local image links a missing mesh into the state volume, and bots write it once on the first load.
 
 On a server that bind-mounts `mapcycle.txt`, copy the new file into the config directory only after the maps are in the container. The installer leaves an existing `mapcycle.txt` alone. `rtv` offers a map once its `.bsp` is on the server.
+
+#### de_dust2_xmas
+
+`mapcycle-dust2.txt` also lists `de_dust2_xmas`, xPaw's Christmas Dust 2 (a full defusal layout). It is pinned in `maps/manifest.tsv`. Ghost535992 re-uploaded it, so the row is `unknown-no-fastdl` and `fastdl=no`: the published image does not contain it, this repo does not, and GitHub Pages does not. `hostdl=yes` is the other column. The operator's own FastDL sidecar may serve the map and its extras from `~/cs-maps` to players (`sv_downloadurl`). That does not clear the map for a public image.
+
+The zip's `.res` lists `sound/xmasblock/coolwind2.wav`, four models under `models/xmasblock/`, and the six `gfx/env/arcn*.tga` sky faces. Textures are embedded in the bsp. The archive has no wad and no bot `.nav`. A private image links the missing mesh into the state volume. A published image links `maps/<map>.nav` at `/hlds/state/nav/<map>.nav` for every pinned map, so a host-mounted bsp can save its mesh there too. The Dec 1 to Jan 6 Christmas rotation is Nipper's knife maps only, so this map stays on the Dust 2 rotation.
+
+About 4.1 MiB over the game connection is about 14 minutes per new player. The sidecar avoids that. On the VPS, from a checkout, as the deploy user:
+
+```bash
+just fetch-maps-host de_dust2_xmas
+CS_FASTDL=1 CS_MAPS_LOCAL=1 bash install.sh
+```
+
+`fetch-maps-host` with a name checks the zip against its pinned SHA-256 and writes the bsp, the `.res`, the sound, the models and the skies under `~/cs-maps`. `CS_MAPS_LOCAL=1` bind-mounts those files into the game server. `CS_FASTDL=1` points `FASTDL_URL` at the sidecar and mounts the same tree at `/maps-local` with no per-file mounts (those would publish every host file). The sidecar serves `hostdl=yes` and `fastdl=yes` only. Climb maps stay `hostdl` unset, so they stay off it. No extra environment variable. Run that installer once the unit's image contains this manifest. The installer leaves an existing `mapcycle-dust2.txt` alone; copy the new file into the config directory only after the map is mounted.
+
+#### A 24/7 Christmas Dust 2 server
+
+`config/mapcycle-dust2-xmas.txt` is only `de_dust2_xmas`. It is mounted with the other map cycles. A second pod, beside the main server:
+
+```bash
+just fetch-maps-host de_dust2_xmas
+CS_INSTANCE=xmas CS_PORT=27018 CS_MODE=vanilla \
+  CS_MAP=de_dust2_xmas CS_MAPCYCLE=mapcycle-dust2-xmas.txt \
+  CS_BOTS=1 CS_FASTDL=1 CS_MAPS_LOCAL=1 \
+  SERVER_HOSTNAME='Christmas Dust2' \
+  bash install.sh
+```
+
+`SERVER_HOSTNAME` is optional. The entrypoint passes it on the HLDS command line after `server.cfg`, and `scoutzknivez.amxx` sets it again after every map, because `server.cfg` (and some mode files) set `hostname` and the plugin re-execs them. Quotes, semicolons, backslashes and control characters are refused. 1 to 63 characters.
+
+The map has no `.nav`. `CS_MAPS_LOCAL=1` creates `~/cs-maps/nav/de_dust2_xmas.nav` (mode 666) and bind-mounts it writable, without `:ro`, over `maps/de_dust2_xmas.nav`. The root stays read-only. ZBot writes the mesh there once. A `.nav` that came with the archive stays on the read-only file mount instead. The FastDL sidecar does not get that mount.
 
 ### Friday Dust 2
 
@@ -941,7 +974,10 @@ curl -fsSL https://raw.githubusercontent.com/KevinTCoughlin/cs-server/main/insta
   pinned map only when `maps/manifest.tsv` marks it `fastdl=yes`.
   `scripts/cleared-maps.sh` is that allowlist, and `just fastdl` uses it
   for GitHub Pages. A private `just build` includes maps you fetched into
-  `maps/`, and that image's sidecar serves them.
+  `maps/`, and that image's sidecar serves them. `hostdl=yes` is separate:
+  with `CS_MAPS_LOCAL=1` the sidecar also serves that row from `~/cs-maps`
+  to this server's players. It still does not put the map in the image or
+  on GitHub Pages.
 - By hand: `podman run -d --entrypoint /fastdl.sh -p 27080:27080 --read-only --cap-drop ALL <image>`
   and `FASTDL_URL=http://<host>:27080/cstrike/` on the server.
 - The movement server's pair is
@@ -951,9 +987,9 @@ curl -fsSL https://raw.githubusercontent.com/KevinTCoughlin/cs-server/main/insta
   Replace `HOST` in `FASTDL_URL` with the address clients use.
   `~/cs-maps` is mounted into both. The game unit also bind-mounts each
   `.bsp` onto `/hlds/cstrike/maps`, so stock maps stay. The sidecar does
-  not get those file mounts. It serves a host file only when
-  `maps/manifest.tsv` says `fastdl=yes`. The climb maps stay off FastDL.
-  Players still download those through the game connection.
+  not get those file mounts. It serves a host file when the row is
+  `fastdl=yes` or `hostdl=yes`. The climb maps are neither, so they stay
+  off the sidecar. Players still download those through the game connection.
 
 The sidecar needs an image from 1.4.0 or newer; the installer says so when
 the image has none. It serves what is in the image. Maps you add later go into the image with a

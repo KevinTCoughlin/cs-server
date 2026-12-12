@@ -3,9 +3,9 @@
 # SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
 #
 # scripts/fetch-maps.sh: a download is only used if it matches its pinned
-# SHA-256, and only the map's own files (plus listed sound extras) leave a
-# zip. Runs a copy of the script in a scratch tree with `curl` stubbed, so
-# it never touches the network or the real maps/ directory.
+# SHA-256, and only the map's own files (plus listed sound, model and sky
+# extras) leave a zip. Runs a copy of the script in a scratch tree with
+# `curl` stubbed, so it never touches the network or the real maps/ directory.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -58,7 +58,7 @@ row() {
 
 # Start a case from an empty manifest, maps/, sound/ and cache.
 reset() {
-    rm -rf "${TREE}/maps" "${TREE}/sound" "${CACHE}"
+    rm -rf "${TREE}/maps" "${TREE}/sound" "${TREE}/models" "${TREE}/gfx" "${CACHE}"
     mkdir -p "${TREE}/maps"
     printf '# comment line\n\n' > "${MANIFEST}"
     : > "${CURL_CALLS}"
@@ -113,6 +113,13 @@ printf '#!/bin/sh\necho pwned\n' > "${FIX}/pack/install.sh"
 printf 'model' > "${FIX}/pack/arena.mdl"
 printf 'overview' > "${FIX}/pack/overviews/arena.bmp"
 printf 'WAD3 marble' > "${FIX}/pack/de_vegas.wad"
+mkdir -p "${FIX}/pack/models/xmasblock" "${FIX}/pack/gfx/env" "${FIX}/pack/gfx/other"
+printf 'sleigh' > "${FIX}/pack/models/xmasblock/lekstok.mdl"
+printf 'unlisted model' > "${FIX}/pack/models/xmasblock/secret.mdl"
+printf 'not a model' > "${FIX}/pack/models/xmasblock/evil.spr"
+printf 'sky back' > "${FIX}/pack/gfx/env/arcnbk.tga"
+printf 'sky up' > "${FIX}/pack/gfx/env/arcnup.tga"
+printf 'not a sky' > "${FIX}/pack/gfx/other/arcnbk.tga"
 (cd "${FIX}/pack" && zip -q -r "${FIX}/pack.zip" .)
 
 mkdir -p "${FIX}/nobsp"
@@ -218,12 +225,22 @@ expect_rejected "short checksum" "sha256 must be 64 lowercase hex chars" plain "
 expect_rejected "uppercase checksum" "sha256 must be 64 lowercase hex chars" plain "${URL}" "${PLAIN_SUM^^}"
 expect_rejected "path in the map name" "bad map name" ../plain "${URL}" "${PLAIN_SUM}"
 expect_rejected "dotfile map name" "bad map name" .plain "${URL}" "${PLAIN_SUM}"
-expect_rejected "extra outside sound/" "must be sound/<path>.wav or <name>.wad" arena "${URL}" "${PACK_SUM}" test-license install.sh
-expect_rejected "extra that is not a wav" "must be sound/<path>.wav or <name>.wad" arena "${URL}" "${PACK_SUM}" test-license sound/arena/horn.sh
-expect_rejected "extra with a parent path" "must be sound/<path>.wav or <name>.wad" arena "${URL}" "${PACK_SUM}" test-license sound/../../horn.wav
-expect_rejected "second extra is bad" "must be sound/<path>.wav or <name>.wad" arena "${URL}" "${PACK_SUM}" test-license sound/arena/horn.wav,/etc/x.wav
-expect_rejected "wad in a subdirectory" "must be sound/<path>.wav or <name>.wad" arena "${URL}" "${PACK_SUM}" test-license wads/de_vegas.wad
-expect_rejected "wad with a parent segment" "must be sound/<path>.wav or <name>.wad" arena "${URL}" "${PACK_SUM}" test-license a..b.wad
+EXTRA_RULE="must be sound/<path>.wav, models/<path>.mdl, gfx/env/<name>.tga or <name>.wad"
+expect_rejected "extra outside sound/" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license install.sh
+expect_rejected "extra that is not a wav" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license sound/arena/horn.sh
+expect_rejected "extra with a parent path" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license sound/../../horn.wav
+expect_rejected "second extra is bad" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license sound/arena/horn.wav,/etc/x.wav
+expect_rejected "wad in a subdirectory" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license wads/de_vegas.wad
+expect_rejected "wad with a parent segment" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license a..b.wad
+expect_rejected "model with a parent segment" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license models/../../x.mdl
+expect_rejected "model that is not an mdl" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license models/xmasblock/evil.spr
+expect_rejected "model outside models/" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license xmasblock/lekstok.mdl
+expect_rejected "absolute model path" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license /models/xmasblock/lekstok.mdl
+expect_rejected "sky outside gfx/env/" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license gfx/other/arcnbk.tga
+expect_rejected "sky in a subdirectory" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license gfx/env/sub/arcnbk.tga
+expect_rejected "sky with a parent segment" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license gfx/env/../arcnbk.tga
+expect_rejected "sky that is not a tga" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license gfx/env/arcnbk.tga.txt
+expect_rejected "hidden sky name" "${EXTRA_RULE}" arena "${URL}" "${PACK_SUM}" test-license gfx/env/.arcnbk.tga
 
 expect_rejected "empty license column" "license column is empty" plain "${URL}" "${PLAIN_SUM}" ""
 
@@ -273,5 +290,96 @@ expect_ok "host wad"
 cmp -s "${FIX}/pack/de_vegas.wad" "${TREE}/host/de_vegas.wad" || fail "host wad: not beside maps/"
 [[ -f "${TREE}/host/maps/arena.res" ]] || fail "host wad: missing .res"
 [[ ! -e "${TREE}/host/maps/wads/de_vegas.wad" ]] || fail "host wad: wrote maps/wads as well"
+
+# A model and a sky are extracted. A repo fetch keeps them under maps/ so
+# install-maps.sh can apply MAP_POLICY. An unlisted file in the same zip stays
+# there. The generated .res lists the wad only; the archive's own .res is what
+# tells a client about models and skies when the zip has one.
+reset
+row arena "${URL}" "${PACK_SUM}" test-license \
+    "de_vegas.wad,sound/arena/horn.wav,models/xmasblock/lekstok.mdl,gfx/env/arcnbk.tga"
+fetch CURL_SERVE="${FIX}/pack.zip" -- arena
+expect_ok "model and sky extras"
+cmp -s "${FIX}/pack/models/xmasblock/lekstok.mdl" "${TREE}/maps/models/xmasblock/lekstok.mdl" ||
+    fail "model and sky extras: model was not written under maps/models"
+cmp -s "${FIX}/pack/gfx/env/arcnbk.tga" "${TREE}/maps/gfx/env/arcnbk.tga" ||
+    fail "model and sky extras: sky was not written under maps/gfx"
+cmp -s "${FIX}/pack/sound/arena/horn.wav" "${TREE}/sound/arena/horn.wav" ||
+    fail "model and sky extras: sound extra moved"
+cmp -s "${FIX}/pack/de_vegas.wad" "${TREE}/maps/wads/de_vegas.wad" ||
+    fail "model and sky extras: wad moved"
+[[ ! -e "${TREE}/models/xmasblock/lekstok.mdl" ]] || fail "model and sky extras: also wrote the repo root"
+[[ ! -e "${TREE}/maps/models/xmasblock/secret.mdl" ]] || fail "model and sky extras: extracted an unlisted model"
+[[ ! -e "${TREE}/maps/gfx/env/arcnup.tga" ]] || fail "model and sky extras: extracted an unlisted sky"
+[[ ! -e "${TREE}/gfx/env/arcnbk.tga" ]] || fail "model and sky extras: wrote gfx/ at the repo root"
+[[ "$(cat "${TREE}/maps/arena.res")" == "de_vegas.wad" ]] ||
+    fail "model and sky extras: .res should list only the wad, got $(cat "${TREE}/maps/arena.res" 2>/dev/null || true)"
+
+reset
+row arena "${URL}" "${PACK_SUM}" test-license models/xmasblock/missing.mdl
+fetch CURL_SERVE="${FIX}/pack.zip"
+expect_die "zip without a listed model" "zip has no models/xmasblock/missing.mdl"
+[[ ! -e "${TREE}/maps/arena.bsp" ]] || fail "zip without a listed model: the map was installed anyway"
+[[ ! -e "${TREE}/maps/models/xmasblock/lekstok.mdl" ]] || fail "zip without a listed model: a model was installed anyway"
+
+reset
+row arena "${URL}" "${PACK_SUM}" test-license gfx/env/missing.tga
+fetch CURL_SERVE="${FIX}/pack.zip"
+expect_die "zip without a listed sky" "zip has no gfx/env/missing.tga"
+[[ ! -e "${TREE}/maps/arena.bsp" ]] || fail "zip without a listed sky: the map was installed anyway"
+
+# Host populate: models and skies sit beside maps/, where the file mounts are.
+reset
+mkdir -p "${TREE}/host"
+row arena "${URL}" "${PACK_SUM}" test-license "models/xmasblock/lekstok.mdl,gfx/env/arcnbk.tga"
+fetch FETCH_MAPS_DEST="${TREE}/host/maps" FETCH_MAPS_ROOT="${TREE}/host" CURL_SERVE="${FIX}/pack.zip" -- arena
+expect_ok "host model and sky"
+cmp -s "${FIX}/pack/maps/arena.bsp" "${TREE}/host/maps/arena.bsp" || fail "host model and sky: bsp"
+cmp -s "${FIX}/pack/models/xmasblock/lekstok.mdl" "${TREE}/host/models/xmasblock/lekstok.mdl" ||
+    fail "host model and sky: model was not beside maps/"
+cmp -s "${FIX}/pack/gfx/env/arcnbk.tga" "${TREE}/host/gfx/env/arcnbk.tga" ||
+    fail "host model and sky: sky was not beside maps/"
+[[ ! -e "${TREE}/host/maps/models/xmasblock/lekstok.mdl" ]] || fail "host model and sky: also wrote maps/models"
+[[ ! -e "${TREE}/host/maps/gfx/env/arcnbk.tga" ]] || fail "host model and sky: also wrote maps/gfx"
+
+# GameBanana packs nest the game files under one directory. The extra match
+# has to accept that prefix, and an archive .res has to be kept as shipped.
+mkdir -p "${FIX}/prefixed/de_dust2_xmas/maps" \
+    "${FIX}/prefixed/de_dust2_xmas/models/xmasblock" \
+    "${FIX}/prefixed/de_dust2_xmas/gfx/env" \
+    "${FIX}/prefixed/de_dust2_xmas/sound/xmasblock"
+printf '\036\000\000\000 xmas bsp' > "${FIX}/prefixed/de_dust2_xmas/maps/de_dust2_xmas.bsp"
+printf 'gfx/env/arcnbk.tga\nmodels/xmasblock/lekstok.mdl\n' > "${FIX}/prefixed/de_dust2_xmas/maps/de_dust2_xmas.res"
+printf 'sleigh' > "${FIX}/prefixed/de_dust2_xmas/models/xmasblock/lekstok.mdl"
+printf 'sky' > "${FIX}/prefixed/de_dust2_xmas/gfx/env/arcnbk.tga"
+printf 'wind' > "${FIX}/prefixed/de_dust2_xmas/sound/xmasblock/coolwind2.wav"
+(cd "${FIX}/prefixed" && zip -q -r "${FIX}/prefixed.zip" .)
+PREFIXED_SUM=$(sha256 "${FIX}/prefixed.zip")
+reset
+row de_dust2_xmas "${URL}" "${PREFIXED_SUM}" test-license \
+    "sound/xmasblock/coolwind2.wav,models/xmasblock/lekstok.mdl,gfx/env/arcnbk.tga"
+fetch CURL_SERVE="${FIX}/prefixed.zip" -- de_dust2_xmas
+expect_ok "prefixed archive"
+cmp -s "${FIX}/prefixed/de_dust2_xmas/maps/de_dust2_xmas.bsp" "${TREE}/maps/de_dust2_xmas.bsp" ||
+    fail "prefixed archive: bsp"
+cmp -s "${FIX}/prefixed/de_dust2_xmas/maps/de_dust2_xmas.res" "${TREE}/maps/de_dust2_xmas.res" ||
+    fail "prefixed archive: the zip's .res was replaced"
+cmp -s "${FIX}/prefixed/de_dust2_xmas/models/xmasblock/lekstok.mdl" "${TREE}/maps/models/xmasblock/lekstok.mdl" ||
+    fail "prefixed archive: model"
+cmp -s "${FIX}/prefixed/de_dust2_xmas/gfx/env/arcnbk.tga" "${TREE}/maps/gfx/env/arcnbk.tga" ||
+    fail "prefixed archive: sky"
+cmp -s "${FIX}/prefixed/de_dust2_xmas/sound/xmasblock/coolwind2.wav" "${TREE}/sound/xmasblock/coolwind2.wav" ||
+    fail "prefixed archive: sound"
+
+# The real manifest's extras have to be paths this script accepts. Nothing is
+# downloaded: the rows are checked and then skipped.
+reset
+cp "${ROOT}/maps/manifest.tsv" "${MANIFEST}"
+fetch FETCH_MAPS_VALIDATE_ONLY=1
+expect_ok "real manifest"
+count=$(downloads)
+assert_eq "real manifest: nothing downloaded" 0 "${count}"
+assert_contains "real manifest: validation finished" "${output}" "validated manifest entries"
+grep -q $'^de_dust2_xmas\t' "${ROOT}/maps/manifest.tsv" || fail "real manifest: de_dust2_xmas row missing"
 
 printf 'fetch-maps tests passed\n'

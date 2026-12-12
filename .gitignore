@@ -12,6 +12,11 @@ maps/wads/*.wad
 # Sound files (copyrighted, not redistributable)
 sound/quake/*.wav
 sound/*.wav
+sound/**/*.wav
+
+# Custom models and skies fetched next to a map (scripts/fetch-maps.sh)
+maps/models/
+maps/gfx/
 
 # Verified third-party downloads (scripts/fetch-maps.sh)
 .cache/

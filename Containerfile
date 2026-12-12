@@ -406,6 +406,9 @@ COPY --from=plugins --chown=hlds:hlds /out/metrics.amxx /hlds/${GAME}/addons/amx
 # navigation mesh for any map that ships without one, straight to
 # <game>/maps/<map>.nav: each such map gets a link, so the mesh is built
 # once and kept. Without it the save fails and the map reloads in a loop.
+# Counter-Strike also links one for every pinned map, including a map whose
+# bsp is only on the host. The link is not map content, so the publish check
+# ignores a symlink into /hlds/state/nav/.
 RUN . /usr/local/share/cs-server/game.env && \
     cs="/hlds/${GAME}" && amx="${cs}/addons/amxmodx" && \
     install -d -o hlds -g hlds /hlds/state && \
@@ -431,6 +434,7 @@ RUN . /usr/local/share/cs-server/game.env && \
             nav="${bsp%.bsp}.nav"; \
             [ -e "${nav}" ] || ln -s "/hlds/state/nav/${nav##*/}" "${nav}"; \
         done; \
+        if [ "$GAME" = cstrike ]; then while IFS= read -r row || [ -n "$row" ]; do name=${row%%	*}; case "$name" in ""|\#*) continue;; esac; nav="$cs/maps/$name.nav"; [ -e "$nav" ] || ln -s "/hlds/state/nav/$name.nav" "$nav"; done < /usr/local/share/cs-server/maps-manifest.tsv; fi; \
     fi
 
 # Docker's upstream default seccomp profile. Nothing current uses it:

@@ -2,27 +2,32 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
 #
-# Fetch the third-party maps pinned in maps/manifest.tsv into maps/ (and their
-# custom sounds into sound/). Both overlays are gitignored. A private image
-# build (MAP_POLICY=local) bakes maps/ in. A published build copies only the
-# maps scripts/cleared-maps.sh lists.
+# Fetch the third-party maps pinned in maps/manifest.tsv into maps/, their
+# custom sounds into sound/, and their models and skies under maps/ (a host
+# populate writes those beside maps/). Those overlays are gitignored. A
+# private image build (MAP_POLICY=local) bakes maps/ in. A published build
+# copies only the maps scripts/cleared-maps.sh lists.
 #
 #   scripts/fetch-maps.sh            fetch every row whose .bsp is missing
 #   scripts/fetch-maps.sh <name>...  (re)fetch only these maps
 #
 # FETCH_MAPS_DEST is the directory for .bsp/.nav/.res/.txt (default maps/).
-# FETCH_MAPS_ROOT is where a row's sound extras are copied (default repo root).
+# FETCH_MAPS_ROOT is where a row's sound extras are copied, and where a host
+# populate also writes models and skies (default repo root).
 # scripts/fetch-maps-host.sh sets both to ~/cs-maps.
 #
 # Each download must match its pinned SHA-256 and be a .zip or a GoldSrc .bsp.
 # Verified downloads are cached by hash in .cache/maps/ (FETCH_MAPS_CACHE), so
 # a pack shared by several rows is downloaded once. From a zip only
 # <name>.bsp/.nav/.res/.txt (matched by basename) and the row's listed extras
-# are extracted; nothing in it is executed. An extra is sound/<path>.wav or a
-# <name>.wad that belongs in the game directory. A repo fetch writes that wad
-# under maps/wads/ (install-maps.sh copies it on a local image). A host
-# populate writes it beside maps/. When the zip has no <name>.res, a wad extra
-# gets one so clients download the wad with the map.
+# are extracted; nothing in it is executed. An extra is sound/<path>.wav,
+# models/<path>.mdl, gfx/env/<name>.tga, or a <name>.wad that belongs in the
+# game directory. A repo fetch writes that wad under maps/wads/ and writes
+# models and skies under maps/ (install-maps.sh copies them on a local image
+# and leaves them out of a published one). A host populate writes the wad
+# beside maps/ and the other extras at the host root. When the zip has no
+# <name>.res, a wad extra gets one so clients download the wad with the map.
+# FETCH_MAPS_VALIDATE_ONLY=1 checks every row and does not download.
 # wanted() is a predicate used in conditions.
 # shellcheck disable=SC2310
 set -euo pipefail
@@ -36,13 +41,27 @@ EXTRA_ROOT="${FETCH_MAPS_ROOT:-${ROOT}}"
 CACHE="${FETCH_MAPS_CACHE:-${ROOT}/.cache/maps}"
 ALLOWED_EXT=(bsp nav res txt)
 MAX_BYTES=314572800 # 300 MiB
-# sound/<path>.wav, or a wad that sits in the game directory (no subdirectory).
+# sound/<path>.wav, models/<path>.mdl, gfx/env/<name>.tga, or a wad that sits
+# in the game directory (no subdirectory). `..` is rejected as well as any
+# character the pattern does not list, so an extra cannot leave its tree.
 is_sound_extra() {
     [[ "$1" =~ ^sound/[A-Za-z0-9_][A-Za-z0-9_/-]*\.wav$ && "$1" != *..* ]]
 }
 
+is_model_extra() {
+    [[ "$1" =~ ^models/[A-Za-z0-9_][A-Za-z0-9_/-]*\.mdl$ && "$1" != *..* ]]
+}
+
+is_sky_extra() {
+    [[ "$1" =~ ^gfx/env/[A-Za-z0-9_][A-Za-z0-9_-]*\.tga$ && "$1" != *..* ]]
+}
+
 is_wad_extra() {
     [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*\.wad$ && "$1" != *..* ]]
+}
+
+is_allowed_extra() {
+    is_sound_extra "$1" || is_model_extra "$1" || is_sky_extra "$1" || is_wad_extra "$1"
 }
 
 # Where a wad extra is written. Host populates keep it next to maps/ so a
@@ -54,6 +73,29 @@ wad_dir() {
     else
         printf '%s\n' "${DEST}/wads"
     fi
+}
+
+# sound/ stays at EXTRA_ROOT (the repo root, or the host tree). models/ and
+# gfx/ in a repo fetch live under maps/ so install-maps.sh can apply
+# MAP_POLICY. A host populate writes them next to maps/.
+place_staged_extras() {
+    local staged=$1 sub dest_root
+    [[ -d "${staged}" ]] || return 0
+    if [[ -d "${staged}/sound" ]]; then
+        mkdir -p "${EXTRA_ROOT}/sound"
+        cp -R "${staged}/sound/." "${EXTRA_ROOT}/sound/"
+    fi
+    if [[ "${EXTRA_ROOT}" != "${ROOT}" ]]; then
+        dest_root=${EXTRA_ROOT}
+    else
+        dest_root=${DEST}
+    fi
+    for sub in models gfx; do
+        if [[ -d "${staged}/${sub}" ]]; then
+            mkdir -p "${dest_root}/${sub}"
+            cp -R "${staged}/${sub}/." "${dest_root}/${sub}/"
+        fi
+    done
 }
 
 die() { echo "[fetch-maps] error: $*" >&2; exit 1; }
@@ -123,10 +165,13 @@ fetch_one() {
         IFS=',' read -r -a extra_list <<< "${extras}"
     fi
     for extra in ${extra_list[@]+"${extra_list[@]}"}; do
-        if ! is_sound_extra "${extra}" && ! is_wad_extra "${extra}"; then
-            die "${name}: extra '${extra}' must be sound/<path>.wav or <name>.wad"
+        if ! is_allowed_extra "${extra}"; then
+            die "${name}: extra '${extra}' must be sound/<path>.wav, models/<path>.mdl, gfx/env/<name>.tga or <name>.wad"
         fi
     done
+    if [[ "${FETCH_MAPS_VALIDATE_ONLY:-}" == 1 ]]; then
+        return 0
+    fi
 
     file=$(download "${name}" "${url}" "${sum}")
     work=$(mktemp -d)
@@ -181,10 +226,7 @@ fetch_one() {
 
         mkdir -p "${DEST}"
         cp "${work}/out/"* "${DEST}/"
-        if [[ -d "${work}/extra" ]]; then
-            mkdir -p "${EXTRA_ROOT}"
-            cp -R "${work}/extra/." "${EXTRA_ROOT}/"
-        fi
+        place_staged_extras "${work}/extra"
     else
         # A GoldSrc BSP starts with version 30 (0x1e) as a little-endian int.
         [[ "${kind}" == "1e000000" ]] ||
@@ -202,16 +244,23 @@ count=0
 # Split on a non-whitespace separator: with IFS=tab, `read` folds an empty
 # column away and shifts the rest of the row left.
 while IFS= read -r row; do
-    IFS=$'\037' read -r name url sum license _attribution extras _fastdl <<< "${row//$'\t'/$'\037'}"
+    IFS=$'\037' read -r name url sum license _attribution extras _fastdl _hostdl <<< "${row//$'\t'/$'\037'}"
     [[ -z "${name}" || "${name}" == \#* ]] && continue
     wanted "${name}" "$@" || continue
     [[ -n "${license:-}" ]] || die "${name}: license column is empty"
-    if [[ "$#" -eq 0 && -f "${DEST}/${name}.bsp" ]]; then
+    if [[ "${FETCH_MAPS_VALIDATE_ONLY:-}" != 1 && "$#" -eq 0 && -f "${DEST}/${name}.bsp" ]]; then
         log "${name}: present, skipping"
         continue
     fi
     fetch_one "${name}" "${url}" "${sum}" "${extras:-}"
+    if [[ "${FETCH_MAPS_VALIDATE_ONLY:-}" == 1 ]]; then
+        continue
+    fi
     count=$((count + 1))
 done < "${MANIFEST}"
 
-log "fetched ${count} map(s) into ${DEST}"
+if [[ "${FETCH_MAPS_VALIDATE_ONLY:-}" == 1 ]]; then
+    log "validated manifest entries"
+else
+    log "fetched ${count} map(s) into ${DEST}"
+fi

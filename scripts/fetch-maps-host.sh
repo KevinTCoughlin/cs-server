@@ -51,6 +51,18 @@ FETCH_MAPS_DEST="${MAPS_HOST}/maps" \
 find "${MAPS_HOST}" -type d -exec chmod 755 {} +
 find "${MAPS_HOST}" -type f -exec chmod 644 {} +
 
+# A fetched bsp with no mesh gets an empty writable nav file. The game unit
+# bind-mounts it over maps/<name>.nav (mode 666: the container user writes it
+# once). An archive that shipped a .nav keeps that file instead.
+for name in "${names[@]}"; do
+    if [[ -f "${MAPS_HOST}/maps/${name}.nav" || -e "${MAPS_HOST}/nav/${name}.nav" ]]; then
+        continue
+    fi
+    mkdir -p "${MAPS_HOST}/nav"
+    : > "${MAPS_HOST}/nav/${name}.nav"
+    chmod 666 "${MAPS_HOST}/nav/${name}.nav"
+done
+
 missing=0
 for name in "${names[@]}"; do
     if [[ ! -f "${MAPS_HOST}/maps/${name}.bsp" ]]; then

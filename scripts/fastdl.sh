@@ -35,8 +35,9 @@ if [[ ! "${PORT}" =~ ^[0-9]{1,5}$ ]] || [[ "$((10#${PORT}))" -lt 1024 || "$((10#
 fi
 PORT="$((10#${PORT}))"
 
-# Host maps mounted at MAPS_LOCAL. Publish a file only when the manifest
-# says fastdl=yes. The image tree is unchanged when MAPS_LOCAL is unset.
+# Host maps mounted at MAPS_LOCAL. Publish a host file when the manifest
+# says fastdl=yes (public allowlist) or hostdl=yes (this server's players).
+# The image tree is unchanged when MAPS_LOCAL is unset.
 # check must not do this: it would delete the tree the running server is using.
 if [[ -n "${MAPS_LOCAL:-}" && "${1:-serve}" == "serve" ]]; then
     maps_overlay=""

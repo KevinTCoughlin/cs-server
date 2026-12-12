@@ -54,6 +54,10 @@ expect_invalid "SERVER_IP_WAIT must be an integer from 0 to 600" SERVER_IP=192.1
 expect_invalid "SERVER_IP must be an IPv4 address" SERVER_IP=192.168.1.256
 expect_invalid "SERVER_IP must be an IPv4 address" SERVER_IP=192.168.1
 expect_invalid "SERVER_IP must be an IPv4 address" "SERVER_IP=192.168.1.5;quit"
+expect_invalid "SERVER_HOSTNAME must be" 'SERVER_HOSTNAME=Dust2"; quit'
+expect_invalid "SERVER_HOSTNAME must be" 'SERVER_HOSTNAME=Dust2;quit'
+expect_invalid "SERVER_HOSTNAME must be" $'SERVER_HOSTNAME=Dust2\nquit'
+expect_invalid "SERVER_HOSTNAME must be" "SERVER_HOSTNAME=$(printf 'a%.0s' {1..64})"
 
 expect_invalid "LOGS must be 0 or 1" LOGS=on
 expect_invalid "LOG_RETENTION_DAYS must be an integer from 0 to 3650" LOG_RETENTION_DAYS=-1
@@ -243,6 +247,15 @@ args=$(cat "${WORK_DIR}/args")
 case "${args}" in
     "-game cstrike +map scoutzknivez "*"+localinfo sk_mode scoutz +exec server.cfg"*"+bot_quota 10"*) ;;
     *) printf 'Expected the Counter-Strike defaults, got: %s\n' "${args}" >&2; exit 1 ;;
+esac
+
+# SERVER_HOSTNAME is applied after +exec server.cfg. server.cfg sets hostname
+# and the mode plugin re-execs it on every map, then puts this title back.
+run_stub SERVER_HOSTNAME='Christmas Dust2'
+args=$(cat "${WORK_DIR}/args")
+case "${args}" in
+    *"+exec server.cfg +localinfo sk_hostname Christmas Dust2 +hostname Christmas Dust2"*) ;;
+    *) printf 'Expected SERVER_HOSTNAME after server.cfg, got: %s\n' "${args}" >&2; exit 1 ;;
 esac
 
 # Metrics: nothing listens unless METRICS_PORT is set; then the endpoint gets

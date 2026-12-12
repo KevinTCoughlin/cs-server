@@ -183,5 +183,69 @@ assert_contains "volumes mounts the custom bsp" "${vol}" \
     "Volume=%h/cs-maps/maps/kz_fromhost.bsp:/hlds/cstrike/maps/kz_fromhost.bsp:ro,Z"
 assert_contains "volumes mounts the sound" "${vol}" \
     "Volume=%h/cs-maps/sound/horn.wav:/hlds/cstrike/sound/horn.wav:ro,Z"
+assert_contains "volumes mounts a writable nav" "${vol}" \
+    "Volume=%h/cs-maps/nav/kz_fromhost.nav:/hlds/cstrike/maps/kz_fromhost.nav:Z"
+[[ -f "${WORK}/host/nav/kz_fromhost.nav" ]] || fail "volumes did not create the nav file"
+assert_not_contains "writable nav is not read-only" "${vol}" \
+    "nav/kz_fromhost.nav:/hlds/cstrike/maps/kz_fromhost.nav:ro"
+
+# A model and a gfx/env sky are mounted like a sound. FastDL serves one only
+# when its row is fastdl=yes.
+mkdir -p "${WORK}/assets/maps" "${WORK}/assets/models/xmasblock" "${WORK}/assets/gfx/env"
+printf 'yes\n' > "${WORK}/assets/maps/cleared_one.bsp"
+printf 'mdl\n' > "${WORK}/assets/models/xmasblock/lekstok.mdl"
+printf 'tga\n' > "${WORK}/assets/gfx/env/arcnbk.tga"
+printf '%s\n' \
+    $'cleared_one\thttps://example.invalid/c\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ttest\ttest\tmodels/xmasblock/lekstok.mdl\tyes' \
+    $'de_dust2_xmas\thttps://example.invalid/d\tbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\ttest\ttest\tgfx/env/arcnbk.tga\tno' \
+    > "${WORK}/assets-manifest.tsv"
+asset_vol=$(bash "${SCRIPT}" volumes --host "${WORK}/assets" --game cstrike --prefix '%h/cs-maps')
+assert_contains "volumes mounts the model" "${asset_vol}" \
+    "Volume=%h/cs-maps/models/xmasblock/lekstok.mdl:/hlds/cstrike/models/xmasblock/lekstok.mdl:ro,Z"
+assert_contains "volumes mounts the sky" "${asset_vol}" \
+    "Volume=%h/cs-maps/gfx/env/arcnbk.tga:/hlds/cstrike/gfx/env/arcnbk.tga:ro,Z"
+mkdir -p "${WORK}/asset-stage"
+asset_stage=$(
+    MAPS_LOCAL="${WORK}/assets" \
+        MAPS_MANIFEST="${WORK}/assets-manifest.tsv" \
+        HLDS_ROOT="${WORK}/image" \
+        MAPS_STAGE_ROOT="${WORK}/asset-stage/fastdl-root" \
+        GAME=cstrike \
+        bash "${SCRIPT}" stage 2>"${WORK}/asset-stage.err"
+)
+[[ -f "${asset_stage}/cstrike/models/xmasblock/lekstok.mdl" ]] || fail "fastdl=yes model was not served"
+[[ ! -e "${asset_stage}/cstrike/gfx/env/arcnbk.tga" ]] || fail "fastdl=no sky was served"
+assert_contains "fastdl=no sky is named in the log" "$(cat "${WORK}/asset-stage.err")" \
+    "not serving gfx/env/arcnbk.tga"
+
+# hostdl=yes is this server's download URL. fastdl stays no, so the same
+# files stay out of a published image. A climb map and a file the row does
+# not list stay off the sidecar.
+mkdir -p "${WORK}/xmas/maps" "${WORK}/xmas/sound/xmasblock" \
+    "${WORK}/xmas/models/xmasblock" "${WORK}/xmas/gfx/env" "${WORK}/xmas-stage"
+printf 'bsp\n' > "${WORK}/xmas/maps/de_dust2_xmas.bsp"
+printf 'res\n' > "${WORK}/xmas/maps/de_dust2_xmas.res"
+printf 'wav\n' > "${WORK}/xmas/sound/xmasblock/coolwind2.wav"
+printf 'mdl\n' > "${WORK}/xmas/models/xmasblock/lekstok.mdl"
+printf 'tga\n' > "${WORK}/xmas/gfx/env/arcnbk.tga"
+printf 'climb\n' > "${WORK}/xmas/maps/kz_man_everest.bsp"
+printf 'stray\n' > "${WORK}/xmas/sound/stray.wav"
+xmas_stage=$(
+    MAPS_LOCAL="${WORK}/xmas" \
+        MAPS_MANIFEST="${ROOT}/maps/manifest.tsv" \
+        HLDS_ROOT="${WORK}/image" \
+        MAPS_STAGE_ROOT="${WORK}/xmas-stage/fastdl-root" \
+        GAME=cstrike \
+        bash "${SCRIPT}" stage 2>"${WORK}/xmas-stage.err"
+)
+[[ -f "${xmas_stage}/cstrike/maps/de_dust2_xmas.bsp" ]] || fail "hostdl map bsp was not served"
+[[ -f "${xmas_stage}/cstrike/maps/de_dust2_xmas.res" ]] || fail "hostdl map res was not served"
+[[ -f "${xmas_stage}/cstrike/sound/xmasblock/coolwind2.wav" ]] || fail "hostdl sound was not served"
+[[ -f "${xmas_stage}/cstrike/models/xmasblock/lekstok.mdl" ]] || fail "hostdl model was not served"
+[[ -f "${xmas_stage}/cstrike/gfx/env/arcnbk.tga" ]] || fail "hostdl sky was not served"
+[[ ! -e "${xmas_stage}/cstrike/maps/kz_man_everest.bsp" ]] || fail "hostdl served a fastdl=no climb map"
+[[ ! -e "${xmas_stage}/cstrike/sound/stray.wav" ]] || fail "hostdl served a file the row does not list"
+assert_contains "climb map stays off the sidecar" "$(cat "${WORK}/xmas-stage.err")" \
+    "not serving kz_man_everest (fastdl=no)"
 
 printf 'maps local tests passed\n'
