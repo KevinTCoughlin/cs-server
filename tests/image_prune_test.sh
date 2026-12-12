@@ -237,10 +237,20 @@ cat > "${STUBS}/podman" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "${PODMAN_LOG}"
 if [[ "$1" == "images" ]]; then
+    if [[ "${STUB_FAIL:-}" == "images" ]]; then
+        # Half a listing, then an error: the plan must not be built from it.
+        head -c 200 "${IMAGES_JSON}"
+        printf 'Error: stub images failure\n' >&2
+        exit 125
+    fi
     cat "${IMAGES_JSON}"
     exit 0
 fi
 if [[ "$1" == "ps" ]]; then
+    if [[ "${STUB_FAIL:-}" == "ps" ]]; then
+        printf 'Error: stub ps failure\n' >&2
+        exit 125
+    fi
     if [[ "$*" == *" -a"* || "$*" == *" --all"* ]]; then
         cat "${PS_ALL}"
     else
@@ -264,6 +274,10 @@ if [[ "$1" == "rmi" ]]; then
     # Real podman refuses to remove an Id that still has two names
     # (containers/common libimage, removeRecursive).
     id="${*: -1}"
+    if [[ "${STUB_FAIL:-}" == "rmi:${id}" ]]; then
+        printf 'Error: image is in use by a container\n' >&2
+        exit 2
+    fi
     if grep -qxF "${id}" "${TWO_NAME_IDS}" 2>/dev/null &&
         ! grep -q "^untag -- ${id} " "${PODMAN_LOG}"; then
         printf 'Error: unable to delete image "%s" by digest with more than one tag: please force removal\n' "${id}" >&2
@@ -288,6 +302,7 @@ run_prune() {
     output=$(env -i PATH="${STUBS}:/usr/bin:/bin" HOME="${HOME_DIR}" \
         PODMAN_LOG="${WORK}/podman.log" RMI_LOG="${WORK}/rmi.log" \
         IMAGES_JSON="${IMAGES_FILE}" TWO_NAME_IDS="${WORK}/two-name-ids" \
+        STUB_FAIL="${STUB_FAIL:-}" \
         PS_ALL="${PS_ALL_FILE}" PS_RUNNING="${PS_RUNNING_FILE}" \
         CS_QUADLET_DIR="${QUAD}" CS_PRUNE_CONFIG_DIRS="" \
         CS_PRUNE_NOW="${NOW}" CS_MAINTENANCE_LOCK="${LOCK}" \
@@ -372,6 +387,23 @@ assert_not_contains "rmi keeps the digest pin" "${rmi_log}" "sha256:999999999998
 assert_not_contains "rmi keeps the drop-in" "${rmi_log}" "sha256:888888888888"
 assert_not_contains "rmi keeps the young sha tag" "${rmi_log}" "sha256:eeeeeeeeeeee"
 assert_not_contains "rmi keeps the newest extra release" "${rmi_log}" "sha256:abcdabcdabcd"
+
+# A podman that fails must fail the unit, and must not delete from a partial
+# listing or without the container list.
+for broken in images ps; do
+    STUB_FAIL="${broken}" run_prune
+    [[ "${status}" -ne 0 ]] || fail "a failing podman ${broken} should fail the run: ${output}"
+    assert_contains "a failing podman ${broken} is named" "${output}" "error: podman ${broken} failed"
+    assert_not_contains "a failing podman ${broken} prunes nothing" "$(cat "${WORK}/podman.log")" "prune"
+    assert_not_contains "a failing podman ${broken} removes nothing" "$(cat "${WORK}/podman.log")" "rmi"
+done
+# One refused removal fails the unit; the other removals still happen.
+STUB_FAIL="rmi:sha256:cccccccccccc$(printf '0%.0s' {1..52})" run_prune
+[[ "${status}" -ne 0 ]] || fail "a refused rmi should fail the run: ${output}"
+assert_contains "a refused rmi is named" "${output}" \
+    "error: could not remove ghcr.io/kevintcoughlin/cs-server:1.4.0"
+assert_eq "the other six images are still removed" "6" "$(grep -c '^removed ghcr.io' <<< "${output}")"
+assert_contains "a refused rmi is not counted as freed" "${output}" "freed 6.00 GiB"
 
 CS_PRUNE_UNTIL_HOURS=72 run_prune --dry-run
 [[ "${status}" -eq 0 ]] || fail "72h dry-run: ${output}"
@@ -626,7 +658,8 @@ assert_contains "plan turns the prune off" "${output}" "Image prune: off (CS_UPD
 readme=$(cat "${ROOT}/README.md")
 assert_contains "readme documents the weekly prune" "${readme}" "cs-image-prune"
 assert_contains "readme names Sunday morning" "${readme}" "Sundays at 05:30 America/Los_Angeles"
-assert_contains "readme names the maintenance lock" "${readme}" "cs-image-prune"
+assert_contains "readme names the maintenance lock" "${readme}" \
+    "and \`cs-image-prune\` share \`/run/lock/cs-server-maintenance.lock\`"
 
 bash -n "${ROOT}/ops/cs-image-prune"
 if command -v shellcheck >/dev/null 2>&1; then
