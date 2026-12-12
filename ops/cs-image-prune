@@ -33,11 +33,17 @@
 #
 # A real run holds CS_MAINTENANCE_LOCK (or /run/lock/cs-server-maintenance.lock),
 # the same flock as cs-server-update, from before it reads Podman until it
-# exits. A dry run does not take the lock and does not delete.
+# exits. When another job holds the lock it waits up to 10 minutes
+# (CS_PRUNE_LOCK_WAIT seconds) and then skips this run with exit 0. A dry run
+# does not take the lock and does not delete.
+#
+# It prunes the whole Podman store of the user it runs as, not only
+# cs-server images: any registry image that passes the guards above goes.
 set -euo pipefail
 
 DRY=0
 UNTIL_HOURS="${CS_PRUNE_UNTIL_HOURS:-336}"
+LOCK_WAIT="${CS_PRUNE_LOCK_WAIT:-600}"
 QUADLET_DIR="${CS_QUADLET_DIR:-}"
 ROLLBACK_DIR="${CS_UPDATE_STATE_DIR:-}"
 RUNTIME="${CS_RUNTIME:-podman}"
@@ -69,6 +75,8 @@ CS_UPDATE_STATE_DIR    cs-server-update state directory (<unit>.image
 CS_PRUNE_CONFIG_DIRS   extra config directories; set (even empty) to skip
                        /etc/containers/systemd and /usr/share/containers/systemd
 CS_MAINTENANCE_LOCK    shared flock path
+CS_PRUNE_LOCK_WAIT     seconds to wait for a busy lock before skipping the
+                       run (default 600)
 EOF
 }
 
@@ -97,8 +105,12 @@ maintenance_lock() {
     fi
     command -v flock >/dev/null 2>&1 || return 0
     exec 9>>"${path}"
-    if ! flock -n 9; then
-        log "another maintenance job is running; not pruning"
+    flock -n 9 && return 0
+    # A rollout or a restart takes a few minutes. Waiting for it costs
+    # nothing; giving up at once would cost a week of disk space.
+    log "another maintenance job is running; waiting up to ${LOCK_WAIT}s"
+    if ! flock -w "${LOCK_WAIT}" 9; then
+        log "another maintenance job is still running after ${LOCK_WAIT}s; not pruning"
         exit 0
     fi
 }
@@ -117,6 +129,10 @@ validate() {
     fi
     if [[ ! "${UNTIL_HOURS}" =~ ^[1-9][0-9]*$ ]]; then
         log "error: invalid CS_PRUNE_UNTIL_HOURS: ${UNTIL_HOURS} (expected a positive number of hours)"
+        exit 1
+    fi
+    if [[ ! "${LOCK_WAIT}" =~ ^[0-9]+$ ]]; then
+        log "error: invalid CS_PRUNE_LOCK_WAIT: ${LOCK_WAIT}"
         exit 1
     fi
     if [[ -n "${CS_PRUNE_NOW:-}" && ! "${CS_PRUNE_NOW}" =~ ^[0-9]+$ ]]; then

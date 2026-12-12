@@ -324,6 +324,7 @@ run_prune() {
         CS_UPDATE_STATE_DIR="${WORK}/update-state" \
         CS_PRUNE_NOW="${NOW}" CS_MAINTENANCE_LOCK="${LOCK}" \
         CS_PRUNE_UNTIL_HOURS="${CS_PRUNE_UNTIL_HOURS:-336}" \
+        CS_PRUNE_LOCK_WAIT="${CS_PRUNE_LOCK_WAIT:-1}" \
         bash "${ROOT}/ops/cs-image-prune" "${extra[@]}" 2>&1)
     status=$?
     set -e
@@ -656,9 +657,28 @@ exec 8>>"${LOCK}"
 run_prune
 /usr/bin/flock -u 8
 exec 8>&-
-assert_contains "shared lock skips the run" "${output}" "another maintenance job is running; not pruning"
+assert_contains "a busy lock is waited for" "${output}" "another maintenance job is running; waiting up to 1s"
+assert_contains "a lock that stays busy skips the run" "${output}" \
+    "another maintenance job is still running after 1s; not pruning"
 [[ "${status}" -eq 0 ]] || fail "lock contention should not fail the timer: ${output}"
 [[ ! -s "${WORK}/podman.log" ]] || fail "lock contention still called podman: $(cat "${WORK}/podman.log")"
+
+# The other job finishes inside the wait: the prune runs after it.
+/usr/bin/flock "${LOCK}" -c 'sleep 2' &
+lock_holder=$!
+for _ in $(seq 1 50); do
+    /usr/bin/flock -n "${LOCK}" -c true || break
+    sleep 0.1
+done
+CS_PRUNE_LOCK_WAIT=30 run_prune
+wait "${lock_holder}"
+[[ "${status}" -eq 0 ]] || fail "prune after a released lock: ${output}"
+assert_contains "the wait is logged" "${output}" "another maintenance job is running; waiting up to 30s"
+assert_not_contains "a released lock does not skip the run" "${output}" "not pruning"
+assert_contains "the prune runs once the lock is free" "$(cat "${WORK}/podman.log")" "images --format json"
+CS_PRUNE_LOCK_WAIT=soon run_prune
+[[ "${status}" -ne 0 ]] || fail "a bad CS_PRUNE_LOCK_WAIT should fail: ${output}"
+assert_contains "a bad lock wait is named" "${output}" "error: invalid CS_PRUNE_LOCK_WAIT"
 
 output=$(env -i PATH="${STUBS}:/usr/bin:/bin" HOME="${HOME_DIR}" \
     bash "${ROOT}/ops/cs-image-prune" --help 2>&1)
