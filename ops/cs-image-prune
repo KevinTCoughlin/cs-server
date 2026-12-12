@@ -448,6 +448,7 @@ def normalize(raw):
         "digests": digests,
         "created": created_epoch(raw),
         "size": as_size(raw.get("Size")),
+        "containers": as_size(raw.get("Containers")),
         "dangling": not stored,
         "local": any(is_local(repo) for _name, repo, _tag in stored),
         "use": None,
@@ -479,14 +480,18 @@ for raw in load_json(images_path):
     if first["created"] is None:
         first["created"] = image["created"]
     first["size"] = max(first["size"], image["size"])
+    first["containers"] = max(first["containers"], image["containers"])
 
 ps_rows = load_ps(ps_path)
 config_text = open(config_path, encoding="utf-8", errors="replace").read()
 config_lower = config_text.lower()
 config_hex = set(re.findall(r"(?<![0-9a-z])[0-9a-f]{12,64}(?![0-9a-z])", config_lower))
 
+# Containers in the listing counts every container on the image, including a
+# build container that `podman ps -a` does not print. Podman refuses to remove
+# such an image, and `podman image prune` skips it.
 for image in images:
-    if ps_uses(image, ps_rows):
+    if ps_uses(image, ps_rows) or image["containers"] > 0:
         image["use"] = "container"
     elif config_uses(image, config_text, config_lower, config_hex):
         image["use"] = "quadlet"

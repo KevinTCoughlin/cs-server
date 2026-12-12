@@ -432,14 +432,14 @@ now, day, gib = int(now_s), int(day_s), int(gib_s)
 repo = "ghcr.io/kevintcoughlin/cs-server"
 
 
-def rows(char, names, age_days):
-    digest = "sha256:" + char * 63 + "d"
+def rows(char, names, age_days, containers=0):
+    digest = "sha256:" + (char * 64)[:63] + "d"
     base = {
-        "Id": char * 64,
+        "Id": (char * 64)[:64],
         "ParentId": "",
         "RepoDigests": sorted({n.split("@")[0].rsplit(":", 1)[0] + "@" + digest for n in names}),
         "Size": gib,
-        "Containers": 0,
+        "Containers": containers,
         "Digest": digest,
         "Created": now - age_days * day,
         "CreatedAt": "",
@@ -476,6 +476,9 @@ listing += rows("7", ["docker.io/library/nginx:latest"], 40)
 listing += rows("8", ["quay.io/example/tool:1"], 40)
 # Not named: the units use another tag and another build of this repository.
 listing += rows("9", ["ghcr.io/example/other:latest"], 40)
+# Held by a build container: counted in the listing, absent from podman ps -a.
+listing += rows("a1", [], 3, containers=1)
+listing += rows("b2", ["ghcr.io/example/builder:1"], 40, containers=1)
 listing += rows("1", [], 3)
 listing += rows("2", [], 3)
 with open(path, "w", encoding="utf-8") as fh:
@@ -525,6 +528,10 @@ assert_contains "an untagged image a container uses is kept" "${output}" \
 assert_not_contains "an untagged image a container uses is not reported as removed" "${output}" \
     "would remove dangling sha256:ffffffffffff"
 assert_contains "an unused untagged image goes" "${output}" "would remove dangling sha256:111111111111"
+assert_contains "an untagged image with a container in the listing is kept" "${output}" \
+    "keep sha256:a1a1a1a1a1a1"
+assert_contains "a tagged image with a container in the listing is kept" "${output}" \
+    "keep ghcr.io/example/builder:1 (container)"
 assert_contains "a digest-only name is printed as stored" "${output}" \
     "would remove docker.io/library/debian@sha256:9999"
 assert_not_contains "a digest-only name is not called latest" "${output}" "debian:latest"
