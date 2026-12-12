@@ -71,7 +71,8 @@ CS_PRUNE_UNTIL_HOURS   age cutoff in hours (default 336, 14 days)
 CS_PRUNE_NOW           unix time used as "now" (tests)
 CS_QUADLET_DIR         user Quadlet directory
 CS_UPDATE_STATE_DIR    cs-server-update state directory (<unit>.image
-                       rollback files)
+                       rollback files). The prune unit reads prune.env, not
+                       update.env: set it there too if update.env moves it
 CS_PRUNE_CONFIG_DIRS   extra config directories; set (even empty) to skip
                        /etc/containers/systemd and /usr/share/containers/systemd
 CS_MAINTENANCE_LOCK    shared flock path
@@ -191,7 +192,9 @@ collect_rollback() {
 add_ids_for_digests() {
     local file="$1" digest="" ids=""
     local -a digests=()
-    mapfile -t digests < <(grep -o 'sha256:[0-9a-f]\{64\}' "${file}" | sort -u || true)
+    # -a: one NUL byte in a scanned file (an editor's swap file beside a unit
+    # file) makes grep call the whole text binary and print no digest.
+    mapfile -t digests < <(grep -a -o 'sha256:[0-9a-f]\{64\}' "${file}" | sort -u || true)
     for digest in "${digests[@]}"; do
         if ! ids=$("${RUNTIME}" images --no-trunc --filter "digest=${digest}" --format '{{.ID}}'); then
             log "error: podman images --filter digest=${digest} failed"
@@ -749,6 +752,13 @@ apply_plan() {
             log "error: could not remove ${pretty} (${id})"
             printf '%s\n' "${out}"
             failed=1
+            # The image is still there, so give it back the names taken off
+            # above. Best effort: a name of the form repo@sha256:... cannot
+            # be put back with tag.
+            if ((${#names[@]} > 1)); then
+                "${RUNTIME}" tag "${id}" "${names[@]:1}" >/dev/null 2>&1 \
+                    || log "warning: could not restore the other names of ${id}"
+            fi
         fi
     done
 

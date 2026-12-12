@@ -282,6 +282,13 @@ if [[ "$1" == "image" && "$2" == "prune" ]]; then
     exit 0
 fi
 if [[ "$1" == "untag" ]]; then
+    if [[ "${STUB_FAIL:-}" == "untag" ]]; then
+        printf 'Error: stub untag failure\n' >&2
+        exit 125
+    fi
+    exit 0
+fi
+if [[ "$1" == "tag" ]]; then
     exit 0
 fi
 if [[ "$1" == "rmi" ]]; then
@@ -588,6 +595,22 @@ assert_not_contains "rows prune does not claim the image a container uses" "${ou
     "removed dangling sha256:ffffffffffff"
 assert_not_contains "rows prune keeps the digest pin" "$(cat "${WORK}/rmi.log")" "sha256:eeeeeeeeeeee"
 
+# The extra name cannot be taken off: the image is not removed, and the run fails.
+STUB_FAIL=untag run_prune
+[[ "${status}" -ne 0 ]] || fail "a failed untag should fail the run: ${output}"
+assert_contains "a failed untag is named" "${output}" "error: could not untag ghcr.io/kevintcoughlin/cs-server:latest"
+assert_not_contains "an image that kept two names is not removed" "$(cat "${WORK}/rmi.log")" "sha256:cccccccccccc"
+# The removal is refused after the extra name came off (a container was
+# created meanwhile): the image gets the name back.
+STUB_FAIL="rmi:sha256:$(printf 'c%.0s' {1..64})" run_prune
+[[ "${status}" -ne 0 ]] || fail "a refused rmi after untag should fail the run: ${output}"
+assert_contains "the name taken off is put back" "$(cat "${WORK}/podman.log")" \
+    "tag sha256:$(printf 'c%.0s' {1..64}) ghcr.io/kevintcoughlin/cs-server:1.4.0"
+
+# A swap file beside the unit files holds a NUL byte. The scan must still
+# find the digest a unit pins (checked by the pinned-image cases below).
+printf 'b0VIM\0swap\n' > "${QUAD}/.held.container.swp"
+
 # A stopped unit still pins the untagged build 1111 by digest. Quadlet
 # containers are removed on stop, so the unit file is the only thing naming it.
 # The pin holds the digest of the index (…e here). The listing of an untagged
@@ -646,7 +669,15 @@ assert_not_contains "the rollback image is not removed" "$(cat "${WORK}/rmi.log"
     "sha256:c3c3c3c3c3c3"
 assert_contains "the unnamed untagged images are removed by Id" "$(cat "${WORK}/rmi.log")" \
     "rmi -- sha256:111111111111"
-rm -r "${WORK}/update-state"
+# A rollback file can also name a build that still has a tag.
+printf 'ghcr.io/kevintcoughlin/cs-server:1.4.0\n' > "${WORK}/update-state/old.image"
+run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "named rollback dry-run: ${output}"
+assert_contains "a tagged build a rollback file names is kept" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:1.4.0 (rollback)"
+assert_not_contains "a tagged rollback build is not planned for removal" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server:latest, ghcr.io/kevintcoughlin/cs-server:1.4.0"
+rm -r "${WORK}/update-state" "${QUAD}/.held.container.swp"
 
 IMAGES_FILE="${FIRST_IMAGES}"
 PS_ALL_FILE="${FIRST_PS_ALL}"
