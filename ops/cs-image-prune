@@ -5,7 +5,9 @@
 # Remove Podman images the game servers no longer need.
 #
 # Dangling images and leftover build layers always go (`podman image prune -f`,
-# no age filter). A tagged image is removed only when every guard holds:
+# no age filter). Podman leaves an untagged image alone while a container
+# uses it (a server still on the build that :main has moved past); the log
+# says keep for that one. A tagged image is removed only when every guard holds:
 #   - no container, running or stopped, uses it
 #   - no Quadlet or other container config file names it
 #   - it is not a localhost/* build (those cannot be pulled again)
@@ -453,10 +455,10 @@ config_text = open(config_path, encoding="utf-8", errors="replace").read()
 config_lower = config_text.lower()
 
 for image in images:
-    if image["dangling"]:
-        continue
     if ps_uses(image, ps_rows):
         image["use"] = "container"
+    elif image["dangling"]:
+        continue
     elif config_uses(image, config_text, config_lower):
         image["use"] = "quadlet"
 
@@ -511,7 +513,12 @@ def reason(image):
 
 for image in images:
     if image["dangling"]:
-        sys.stdout.write(f"dangling\t{image['id']}\t{image['size']}\n")
+        # `podman image prune` skips an image a container uses, so do not
+        # report that one as removed or count its size.
+        if image["use"] == "container":
+            sys.stdout.write(f"keep\t{image['id']}\tcontainer\n")
+        else:
+            sys.stdout.write(f"dangling\t{image['id']}\t{image['size']}\n")
         continue
     why = reason(image)
     if why is not None:

@@ -423,10 +423,16 @@ listing += rows("c", [repo + ":latest", repo + ":1.4.0"], 60)
 # Pulled by digest: the only name is repo@sha256:..., and podman shows no tag.
 listing += rows("d", ["docker.io/library/debian@sha256:" + "9" * 64], 40)
 listing += rows("e", [repo + "@sha256:" + "e" * 63 + "d"], 20)
+# :main moved on while a server still runs this build: no name, one container.
+listing += rows("f", [], 20)
+listing += rows("1", [], 3)
+listing += rows("2", [], 3)
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(listing, fh, indent=4)
 PY
 printf '%s\n' 'ghcr.io/kevintcoughlin/cs-server:1.6.0|aaaaaaaaaaaa' > "${PS_ALL_FILE}"
+printf 'ghcr.io/kevintcoughlin/cs-server@sha256:%sd|ffffffffffff\n' \
+    "$(printf 'f%.0s' {1..63})" >> "${PS_ALL_FILE}"
 printf '[Container]\nImage=ghcr.io/kevintcoughlin/cs-server:sha-eeeeeee@sha256:%sd\n' \
     "$(printf 'e%.0s' {1..63})" > "${QUAD}/stopped.container"
 
@@ -436,7 +442,12 @@ assert_eq "an image with two tags is planned once" "1" \
     "$(grep -c 'would remove .*cs-server:1.4.0' <<< "${output}")"
 assert_contains "an image with two tags names both" "${output}" \
     "would remove ghcr.io/kevintcoughlin/cs-server:latest, ghcr.io/kevintcoughlin/cs-server:1.4.0 (sha256:cccccccccccc"
-assert_contains "an image with two tags is counted once" "${output}" "would free 2.00 GiB"
+assert_contains "an image with two tags is counted once" "${output}" "would free 4.00 GiB"
+assert_contains "an untagged image a container uses is kept" "${output}" \
+    "keep sha256:ffffffffffff"
+assert_not_contains "an untagged image a container uses is not reported as removed" "${output}" \
+    "would remove dangling sha256:ffffffffffff"
+assert_contains "an unused untagged image goes" "${output}" "would remove dangling sha256:111111111111"
 assert_contains "a digest-only name is printed as stored" "${output}" \
     "would remove docker.io/library/debian@sha256:9999"
 assert_not_contains "a digest-only name is not called latest" "${output}" "debian:latest"
@@ -460,7 +471,9 @@ assert_not_contains "rmi is never forced" "$(cat "${WORK}/podman.log")" "rmi -f"
 assert_not_contains "rmi is never forced (long flag)" "$(cat "${WORK}/podman.log")" "--force"
 assert_eq "an image with two tags is deleted once" "1" \
     "$(grep -c '^rmi -- sha256:cccccccccccc' "${WORK}/rmi.log")"
-assert_contains "rows prune counts the image once" "${output}" "freed 2.00 GiB"
+assert_contains "rows prune counts the image once" "${output}" "freed 4.00 GiB"
+assert_not_contains "rows prune does not claim the image a container uses" "${output}" \
+    "removed dangling sha256:ffffffffffff"
 assert_not_contains "rows prune keeps the digest pin" "$(cat "${WORK}/rmi.log")" "sha256:eeeeeeeeeeee"
 
 IMAGES_FILE="${FIRST_IMAGES}"
