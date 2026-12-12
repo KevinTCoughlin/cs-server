@@ -22,12 +22,19 @@ pinned=" "
 # Split on a non-whitespace separator: with IFS=tab, `read` folds an empty
 # column away, so a missing license note would go unnoticed.
 while IFS= read -r row; do
-    IFS=$'\037' read -r name _url _sum license _attribution _extras fastdl <<< "${row//$'\t'/$'\037'}"
+    IFS=$'\037' read -r name _url _sum license _attribution _extras fastdl hostdl <<< "${row//$'\t'/$'\037'}"
     [[ -z "${name}" || "${name}" == \#* ]] && continue
     if [[ -z "${license:-}" ]]; then
         printf 'maps/manifest.tsv: %s has no license note\n' "${name}" >&2
         exit 1
     fi
+    case "${hostdl:-no}" in
+        yes | no | "") ;;
+        *)
+            printf 'maps/manifest.tsv: %s hostdl must be yes or no\n' "${name}" >&2
+            exit 1
+            ;;
+    esac
     case "${fastdl:-no}" in
         yes) ;;
         no)
@@ -66,11 +73,11 @@ done
 # knife maps, so it stays on the Dust 2 cycle and off FastDL.
 dust_row=$(awk -F '\t' '$1 == "de_dust2_xmas" { print; exit }' "${MANIFEST}")
 [[ -n "${dust_row}" ]] || { printf 'de_dust2_xmas is not pinned in maps/manifest.tsv\n' >&2; exit 1; }
-IFS=$'\t' read -r _dust_name dust_url dust_sum dust_license _dust_attr dust_extras dust_fastdl <<< "${dust_row}"
+IFS=$'\t' read -r _dust_name dust_url dust_sum dust_license _dust_attr dust_extras dust_fastdl dust_hostdl <<< "${dust_row}"
 [[ "${dust_url}" == "https://gamebanana.com/dl/316147" ]] || { printf 'de_dust2_xmas url changed\n' >&2; exit 1; }
 [[ "${dust_sum}" == "f856ff9df6d13274209d90894de08ef4435a6c6e8091baeb83cb71d1e08472e5" ]] || { printf 'de_dust2_xmas sha256 changed\n' >&2; exit 1; }
-[[ "${dust_license}" == "unknown-no-fastdl" && "${dust_fastdl}" == "no" ]] || {
-    printf 'de_dust2_xmas must stay unknown-no-fastdl and fastdl=no\n' >&2
+[[ "${dust_license}" == "unknown-no-fastdl" && "${dust_fastdl}" == "no" && "${dust_hostdl}" == "yes" ]] || {
+    printf 'de_dust2_xmas must stay fastdl=no and hostdl=yes (unknown-no-fastdl)\n' >&2
     exit 1
 }
 for extra in \

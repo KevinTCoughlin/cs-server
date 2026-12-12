@@ -53,7 +53,8 @@
 #                      address clients use, default this machine's first one)
 #   CS_MAPS_LOCAL=1    bind-mount ~/cs-maps (CS_MAPS_HOST) into the server so a
 #                      published image can play maps it does not contain. The
-#                      sidecar mounts the same tree and serves only fastdl=yes.
+#                      sidecar mounts the same tree and serves fastdl=yes plus
+#                      hostdl=yes (this server's players; not a published image).
 #                      Needs a checkout (scripts/overlay-host-maps.sh). Populate
 #                      the directory first: just fetch-maps-host
 #   CS_LAN_KIT=<n>     LAN event: n servers (1 to 8) named lan1..lan<n> on
@@ -419,7 +420,7 @@ Environment:
   CS_BOTS=0                No bots
   CS_FASTDL=1              Also serve the maps to clients over HTTP (port 27080/tcp)
   CS_MAPS_LOCAL=1          Mount ~/cs-maps into the server (CS_MAPS_HOST). FastDL
-                           serves only the fastdl=yes files from that tree
+                           serves fastdl=yes and hostdl=yes files from that tree
   CS_LAN_KIT=<n>           LAN event: n match servers (lan1..lan<n>) and FastDL
   CS_METRICS_PORT=<port>   Prometheus metrics at http://127.0.0.1:<port>/metrics
 

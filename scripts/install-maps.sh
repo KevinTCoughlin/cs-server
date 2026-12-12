@@ -99,7 +99,7 @@ if [[ "${policy}" == cleared && ( -d "${src}/wads" || -d "${src}/models" || -d "
     extra_manifest="${MAPS_MANIFEST:-$(cd "${HERE}/.." && pwd)/maps/manifest.tsv}"
     [[ -f "${extra_manifest}" ]] || { echo "[install-maps] missing ${extra_manifest}" >&2; exit 1; }
     while IFS= read -r extra_row || [[ -n "${extra_row}" ]]; do
-        IFS=$'\037' read -r _extra_name _extra_url _extra_sum _extra_license _extra_attr extra_extras extra_fastdl <<< "${extra_row//$'\t'/$'\037'}"
+        IFS=$'\037' read -r _extra_name _extra_url _extra_sum _extra_license _extra_attr extra_extras extra_fastdl _extra_hostdl <<< "${extra_row//$'\t'/$'\037'}"
         [[ "${extra_fastdl:-no}" == yes ]] || continue
         [[ -n "${extra_extras}" && "${extra_extras}" != "-" ]] || continue
         extra_list=()

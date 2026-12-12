@@ -66,7 +66,7 @@ manifest="${MAPS_MANIFEST:-$(cd "${HERE}/.." && pwd)/maps/manifest.tsv}"
 if [[ -f "${manifest}" ]]; then
     while IFS= read -r row || [[ -n "${row}" ]]; do
         [[ -z "${row}" || "${row}" == \#* ]] && continue
-        IFS=$'\037' read -r _name _url _sum _license _attr extras fastdl <<< "${row//$'\t'/$'\037'}"
+        IFS=$'\037' read -r _name _url _sum _license _attr extras fastdl _hostdl <<< "${row//$'\t'/$'\037'}"
         [[ "${fastdl:-no}" == yes ]] && continue
         [[ -n "${extras}" && "${extras}" != "-" ]] || continue
         extra_list=()
@@ -167,6 +167,11 @@ emit() {
     if [ -d "$dir" ]; then
         printf "# %s\n" "$label"
         for f in "$dir"/*; do
+            if [ -L "$f" ]; then
+                case "$(readlink "$f")" in
+                    /hlds/state/nav/*) continue ;;
+                esac
+            fi
             if [ -e "$f" ] || [ -L "$f" ]; then
                 printf "%s\n" "${f##*/}"
             fi

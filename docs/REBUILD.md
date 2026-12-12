@@ -131,8 +131,12 @@ read them. Layout:
 The game unit bind-mounts the tree at `/maps-local` and each file onto its
 path under `/hlds/cstrike` (a `.bsp` lands in `maps/`). Stock and baked files
 stay where they are. The FastDL unit mounts only `/maps-local`. It does not
-get those per-file mounts. `fastdl.sh` adds a host file to the HTTP tree only
-when the manifest row is `fastdl=yes`.
+get those per-file mounts. `fastdl.sh` adds a host file when the row is
+`fastdl=yes` (public redistribution) or `hostdl=yes` (this server's players).
+Climb maps are neither, so they stay off the sidecar. `de_dust2_xmas` is
+`hostdl=yes` and `fastdl=no`: fetch it with `just fetch-maps-host de_dust2_xmas`,
+then `CS_FASTDL=1 CS_MAPS_LOCAL=1 bash install.sh`. No extra environment
+variable. The published image, the git repo, and GitHub Pages still omit it.
 
 `just fetch-maps-host` (or `bash scripts/fetch-maps-host.sh`) fills the
 directory from `maps/manifest.tsv` for the movement rotation. Each download

@@ -2,9 +2,10 @@
 # Pinned third-party maps, fetched into maps/ by scripts/fetch-maps.sh (the
 # .bsp files are gitignored; the Containerfile overlays maps/ at build time).
 # Tab-separated; one row per map. Every row needs a license/permission note:
-# record the author's redistribution terms before adding a map to FastDL
-# (docs/cstrike/maps/). Use `unknown-no-fastdl` when terms are unclear; the
-# server can still offer it through its slow built-in download.
+# record the author's redistribution terms before adding a map to the public
+# FastDL (docs/cstrike/maps/ and a published image). Use `unknown-no-fastdl`
+# when terms are unclear. `hostdl=yes` lets this server's own sidecar hand
+# the files to players; it does not publish the map.
 #
 # extras (optional): comma-separated files from the same zip the map needs
 # beyond its .bsp/.nav/.res/.txt. Each one is sound/<path>.wav,
@@ -14,12 +15,19 @@
 # generated list; a map that needs them ships its own .res.
 #
 # fastdl: `yes` only once the author's terms allow re-hosting. This column
-# is the redistribution allowlist. scripts/cleared-maps.sh is the only
-# reader: `just fastdl`, the published image build and the CI check all
-# use it. Anything other than `yes` (or a missing column) keeps the map out
-# of FastDL and out of a published image. A private build (MAP_POLICY=local)
-# can still include it. tests/mapcycle_test.sh fails if a map that is not
-# cleared is found under docs/cstrike/.
+# is the public redistribution allowlist. scripts/cleared-maps.sh is the
+# reader `just fastdl`, the published image build and the CI check use.
+# Anything other than `yes` (or a missing column) keeps the map out of
+# GitHub Pages and out of a published image (`MAP_POLICY=cleared`).
+# A private build (MAP_POLICY=local) can still include it.
+# tests/mapcycle_test.sh fails if a map that is not cleared is found under
+# docs/cstrike/.
+#
+# hostdl: `yes` lets the operator's own FastDL sidecar (fastdl.sh with
+# MAPS_LOCAL, the ~/cs-maps tree) serve the map and its extras to clients
+# over sv_downloadurl. Missing or `no` keeps the sidecar from serving it.
+# This column does not put the map in the image, the git repo, or Pages.
+# Climb and surf rows stay off it. de_dust2_xmas is hostdl=yes, fastdl=no.
 #
 # NIPPER's maps: author-uploaded "NIPPER maps - Complete pack" (one 242 MB zip,
 # downloaded once and cached). CC BY-NC-ND 4.0: credit NIPPER, no commercial
@@ -75,9 +83,11 @@
 # including de_dust2_xmas.wad, which the zip does not contain. A local image
 # links the missing mesh into the state volume, the same as the two maps above.
 # Dec 1 to Jan 6 switches Nipper to knife maps only, so this defusal map is on
-# mapcycle-dust2.txt, not mapcycle-nipper-xmas.txt.
+# mapcycle-dust2.txt, not mapcycle-nipper-xmas.txt. hostdl=yes: the VPS
+# sidecar may serve it from ~/cs-maps. fastdl stays no, so the published
+# image, this repo, and GitHub Pages do not.
 #
-# name	url	sha256	license	attribution	extras	fastdl
+# name	url	sha256	license	attribution	extras	fastdl	hostdl
 nipperhouse	https://gamebanana.com/dl/1050767	f2055adff3c0c11b77b222f71c2cea9ba3e7e7138be1cbf62f28854b8d28d7c6	CC-BY-NC-ND-4.0	NIPPER (Nathaniel Miller), gamebanana.com/mods/467088	-	no
 ka_beams	https://gamebanana.com/dl/1050767	f2055adff3c0c11b77b222f71c2cea9ba3e7e7138be1cbf62f28854b8d28d7c6	CC-BY-NC-ND-4.0	NIPPER (Nathaniel Miller), gamebanana.com/mods/467088	-	no
 nippers100	https://gamebanana.com/dl/1050767	f2055adff3c0c11b77b222f71c2cea9ba3e7e7138be1cbf62f28854b8d28d7c6	CC-BY-NC-ND-4.0	NIPPER (Nathaniel Miller), gamebanana.com/mods/467088	sound/eattherich.wav,sound/n100.wav,sound/partytillyapuke.wav	no
@@ -99,4 +109,4 @@ surf_nice_fly	https://gamebanana.com/dl/308762	5315a5435981d473aabde2a5ea254e698
 surf_colorama_beta	https://gamebanana.com/dl/287810	08ba9363bd6263edd54bdef2eddd112b3ae43c327aeeeb855e42927313dd376b	CC-BY-NC-ND-4.0	burden, gamebanana.com author upload	-	no
 fy_iceworld	https://gamebanana.com/dl/427749	ba1f5d7e9cc314bba9189bbbc6787dbea0fdf543c6f5b68a6936ce742a7bcec2	unknown-no-fastdl	Fantasy (level designer); GameBanana re-upload by Arman Ossi Loko, gamebanana.com/mods/86288. Site default CC BY-NC-ND 4.0 is not the author's terms	de_vegas.wad	no
 cs_winter_assault	https://gamebanana.com/dl/1178529	9f13bb27d7fa127ba818a8a0d6f17d23b3b3fe75ff73d889c1880a37eef8acee	unknown-no-fastdl	Tech (bartmcco@pixi.com); GameBanana re-upload by paulus33, gamebanana.com/mods/92568. Site default CC BY-NC-ND 4.0 is not the author's terms	-	no
-de_dust2_xmas	https://gamebanana.com/dl/316147	f856ff9df6d13274209d90894de08ef4435a6c6e8091baeb83cb71d1e08472e5	unknown-no-fastdl	xPaw (author); GameBanana re-upload by Ghost535992, gamebanana.com/mods/83799. Site default CC BY-NC-ND 4.0 is not the author's terms	sound/xmasblock/coolwind2.wav,models/xmasblock/lekstok.mdl,models/xmasblock/sneeuwman.mdl,models/xmasblock/snow_tree.mdl,models/xmasblock/traineau_2.mdl,gfx/env/arcnbk.tga,gfx/env/arcndn.tga,gfx/env/arcnft.tga,gfx/env/arcnlf.tga,gfx/env/arcnrt.tga,gfx/env/arcnup.tga	no
+de_dust2_xmas	https://gamebanana.com/dl/316147	f856ff9df6d13274209d90894de08ef4435a6c6e8091baeb83cb71d1e08472e5	unknown-no-fastdl	xPaw (author); GameBanana re-upload by Ghost535992, gamebanana.com/mods/83799. Site default CC BY-NC-ND 4.0 is not the author's terms	sound/xmasblock/coolwind2.wav,models/xmasblock/lekstok.mdl,models/xmasblock/sneeuwman.mdl,models/xmasblock/snow_tree.mdl,models/xmasblock/traineau_2.mdl,gfx/env/arcnbk.tga,gfx/env/arcndn.tga,gfx/env/arcnft.tga,gfx/env/arcnlf.tga,gfx/env/arcnrt.tga,gfx/env/arcnup.tga	no	yes

@@ -546,13 +546,18 @@ On a server that bind-mounts `mapcycle.txt`, copy the new file into the config d
 
 #### de_dust2_xmas
 
-`mapcycle-dust2.txt` also lists `de_dust2_xmas`, xPaw's Christmas Dust 2 (a full defusal layout). It is pinned in `maps/manifest.tsv` and fetched with `just fetch-maps`. Ghost535992 re-uploaded it, so the row is `unknown-no-fastdl` and `fastdl=no`: the published image does not contain it, and FastDL does not host it. A private build does, the same way as the maps above.
+`mapcycle-dust2.txt` also lists `de_dust2_xmas`, xPaw's Christmas Dust 2 (a full defusal layout). It is pinned in `maps/manifest.tsv`. Ghost535992 re-uploaded it, so the row is `unknown-no-fastdl` and `fastdl=no`: the published image does not contain it, this repo does not, and GitHub Pages does not. `hostdl=yes` is the other column. The operator's own FastDL sidecar may serve the map and its extras from `~/cs-maps` to players (`sv_downloadurl`). That does not clear the map for a public image.
 
-The zip's `.res` lists `sound/xmasblock/coolwind2.wav`, four models under `models/xmasblock/`, and the six `gfx/env/arcn*.tga` sky faces. Textures are embedded in the bsp. The archive has no wad and no bot `.nav`. The local image links the missing mesh into the state volume, and bots write it once on the first load. The Dec 1 to Jan 6 Christmas rotation is Nipper's knife maps only, so this map stays on the Dust 2 rotation.
+The zip's `.res` lists `sound/xmasblock/coolwind2.wav`, four models under `models/xmasblock/`, and the six `gfx/env/arcn*.tga` sky faces. Textures are embedded in the bsp. The archive has no wad and no bot `.nav`. A private image links the missing mesh into the state volume. A published image links `maps/<map>.nav` at `/hlds/state/nav/<map>.nav` for every pinned map, so a host-mounted bsp can save its mesh there too. The Dec 1 to Jan 6 Christmas rotation is Nipper's knife maps only, so this map stays on the Dust 2 rotation.
 
-Clients downloading it through the game connection get about 4.1 MiB. At the game's own rate that is about 14 minutes for each new player. FastDL stays off until xPaw's terms allow re-hosting.
+About 4.1 MiB over the game connection is about 14 minutes per new player. The sidecar avoids that. On the VPS, from a checkout, as the deploy user:
 
-On a server that bind-mounts `mapcycle-dust2.txt`, copy the new file into the config directory only after the map is in the container. The installer leaves an existing file alone.
+```bash
+just fetch-maps-host de_dust2_xmas
+CS_FASTDL=1 CS_MAPS_LOCAL=1 bash install.sh
+```
+
+`fetch-maps-host` with a name checks the zip against its pinned SHA-256 and writes the bsp, the `.res`, the sound, the models and the skies under `~/cs-maps`. `CS_MAPS_LOCAL=1` bind-mounts those files into the game server. `CS_FASTDL=1` points `FASTDL_URL` at the sidecar and mounts the same tree at `/maps-local` with no per-file mounts (those would publish every host file). The sidecar serves `hostdl=yes` and `fastdl=yes` only. Climb maps stay `hostdl` unset, so they stay off it. No extra environment variable. Run that installer once the unit's image contains this manifest. The installer leaves an existing `mapcycle-dust2.txt` alone; copy the new file into the config directory only after the map is mounted.
 
 ### Friday Dust 2
 
@@ -951,7 +956,10 @@ curl -fsSL https://raw.githubusercontent.com/KevinTCoughlin/cs-server/main/insta
   pinned map only when `maps/manifest.tsv` marks it `fastdl=yes`.
   `scripts/cleared-maps.sh` is that allowlist, and `just fastdl` uses it
   for GitHub Pages. A private `just build` includes maps you fetched into
-  `maps/`, and that image's sidecar serves them.
+  `maps/`, and that image's sidecar serves them. `hostdl=yes` is separate:
+  with `CS_MAPS_LOCAL=1` the sidecar also serves that row from `~/cs-maps`
+  to this server's players. It still does not put the map in the image or
+  on GitHub Pages.
 - By hand: `podman run -d --entrypoint /fastdl.sh -p 27080:27080 --read-only --cap-drop ALL <image>`
   and `FASTDL_URL=http://<host>:27080/cstrike/` on the server.
 - The movement server's pair is
@@ -961,9 +969,9 @@ curl -fsSL https://raw.githubusercontent.com/KevinTCoughlin/cs-server/main/insta
   Replace `HOST` in `FASTDL_URL` with the address clients use.
   `~/cs-maps` is mounted into both. The game unit also bind-mounts each
   `.bsp` onto `/hlds/cstrike/maps`, so stock maps stay. The sidecar does
-  not get those file mounts. It serves a host file only when
-  `maps/manifest.tsv` says `fastdl=yes`. The climb maps stay off FastDL.
-  Players still download those through the game connection.
+  not get those file mounts. It serves a host file when the row is
+  `fastdl=yes` or `hostdl=yes`. The climb maps are neither, so they stay
+  off the sidecar. Players still download those through the game connection.
 
 The sidecar needs an image from 1.4.0 or newer; the installer says so when
 the image has none. It serves what is in the image. Maps you add later go into the image with a

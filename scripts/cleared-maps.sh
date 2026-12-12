@@ -29,7 +29,8 @@ fi
 
 while IFS= read -r row || [[ -n "${row}" ]]; do
     # A non-whitespace separator: IFS=tab would fold an empty column away.
-    IFS=$'\037' read -r name _url _sum _license _attribution _extras fastdl <<< "${row//$'\t'/$'\037'}"
+    # hostdl is the sidecar column. It must not change whether a row is cleared.
+    IFS=$'\037' read -r name _url _sum _license _attribution _extras fastdl _hostdl <<< "${row//$'\t'/$'\037'}"
     [[ -z "${name}" || "${name}" == \#* ]] && continue
     if [[ ! "${name}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
         echo "[cleared-maps] bad map name in ${MANIFEST}: ${name}" >&2

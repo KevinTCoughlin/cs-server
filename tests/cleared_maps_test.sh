@@ -22,7 +22,7 @@ uncleared=$(bash "${ROOT}/scripts/cleared-maps.sh" --uncleared)
 [[ -n "${uncleared}" ]] || fail "the manifest has no pinned maps"
 
 while IFS= read -r row || [[ -n "${row}" ]]; do
-    IFS=$'\037' read -r name _url _sum _license _attribution _extras fastdl <<< "${row//$'\t'/$'\037'}"
+    IFS=$'\037' read -r name _url _sum _license _attribution _extras fastdl _hostdl <<< "${row//$'\t'/$'\037'}"
     [[ -z "${name}" || "${name}" == \#* ]] && continue
     if [[ "${fastdl:-no}" == yes ]]; then
         grep -Fxq "${name}" <<< "${cleared}" || fail "${name} is fastdl=yes but not on the allowlist"
@@ -339,6 +339,11 @@ assert_not_contains "a stock sky is not an uncleared extra" "${output}" "2desert
 # shellcheck disable=SC2016 # ${nav} is the image build's shell, not this test
 assert_contains "missing nav meshes link into the state volume" \
     "$(cat "${ROOT}/Containerfile")" 'ln -s "/hlds/state/nav/${nav##*/}"'
+# shellcheck disable=SC2016 # $name is the image build's shell, not this test
+assert_contains "pinned maps get a nav link even when the bsp is not in the image" \
+    "$(cat "${ROOT}/Containerfile")" 'nav="$cs/maps/$name.nav"'
+assert_contains "publish check ignores state nav symlinks" \
+    "$(cat "${ROOT}/scripts/check-published-maps.sh")" '/hlds/state/nav/*'
 [[ ! -e "${ROOT}/maps/de_dust2_xmas.nav" && ! -e "${ROOT}/docs/cstrike/maps/de_dust2_xmas.nav" ]] ||
     fail "de_dust2_xmas should not ship a bundled .nav"
 
