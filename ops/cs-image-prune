@@ -245,32 +245,41 @@ def norm_id(value):
 
 
 def split_ref(ref):
-    ref = ref.split("@", 1)[0]
-    slash = ref.rfind("/")
-    colon = ref.rfind(":")
+    """Repository, tag and digest of a name. An absent part is ""."""
+    name, _sep, digest = ref.partition("@")
+    slash = name.rfind("/")
+    colon = name.rfind(":")
     if colon > slash:
-        return ref[:colon], ref[colon + 1 :]
-    return ref, "latest"
+        return name[:colon], name[colon + 1 :], digest
+    return name, "", digest
 
 
-def usable_tags(image):
+# One (name, repository, tag) per stored name. An image pulled by digest is
+# stored as repo@sha256:...; it has no tag, so its tag here is "". It is not
+# repo:latest.
+def stored_names(image):
     raw = image.get("RepoTags")
     if raw is None:
         raw = image.get("Names") or []
-    tags = []
+    names = []
     for item in as_list(raw):
         if item in ("<none>:<none>", "<none>") or item.endswith(":<none>") or item.startswith("<none>:"):
             continue
-        repo, tag = split_ref(item)
-        if not repo or repo == "<none>" or not tag or tag == "<none>":
+        repo, tag, digest = split_ref(item)
+        if not repo or repo == "<none>" or tag == "<none>":
             continue
-        tags.append((repo, tag))
-    if not tags:
+        if tag:
+            names.append((f"{repo}:{tag}", repo, tag))
+        elif digest:
+            names.append((item, repo, ""))
+        else:
+            names.append((f"{repo}:latest", repo, "latest"))
+    if not names:
         repo = image.get("Repository") or ""
         tag = image.get("Tag") or ""
         if repo and repo != "<none>" and tag and tag != "<none>":
-            tags.append((repo, tag))
-    return tags
+            names.append((f"{repo}:{tag}", repo, tag))
+    return names
 
 
 def digests_of(image):
@@ -365,7 +374,7 @@ def load_ps(path):
 
 
 def ps_uses(image, rows):
-    refs = [f"{repo}:{tag}" for repo, tag in image["tags"]]
+    refs = image["names"]
     for name, image_id in rows:
         if ids_match(image["id"], image_id) or ids_match(image["id"], name):
             return True
@@ -394,15 +403,21 @@ def config_uses(image, text, lowered):
 
 
 def normalize(raw):
-    tags = usable_tags(raw)
+    stored = stored_names(raw)
+    digests = digests_of(raw)
+    for name, _repo, tag in stored:
+        digest = split_ref(name)[2].lower()
+        if not tag and digest.startswith("sha256:") and digest not in digests:
+            digests.append(digest)
     image = {
         "id": norm_id(raw.get("Id") or raw.get("ID") or ""),
-        "tags": tags,
-        "digests": digests_of(raw),
+        "names": [name for name, _repo, _tag in stored],
+        "tags": [(repo, tag) for _name, repo, tag in stored if tag],
+        "digests": digests,
         "created": created_epoch(raw),
         "size": as_size(raw.get("Size")),
-        "dangling": not tags,
-        "local": any(is_local(repo) for repo, _tag in tags),
+        "dangling": not stored,
+        "local": any(is_local(repo) for _name, repo, _tag in stored),
         "use": None,
     }
     if not image["id"]:
@@ -425,9 +440,9 @@ for raw in load_json(images_path):
         by_id[image["id"]] = image
         images.append(image)
         continue
-    for key in ("tags", "digests"):
+    for key in ("names", "tags", "digests"):
         first[key].extend(item for item in image[key] if item not in first[key])
-    first["dangling"] = not first["tags"]
+    first["dangling"] = not first["names"]
     first["local"] = first["local"] or image["local"]
     if first["created"] is None:
         first["created"] = image["created"]
@@ -500,10 +515,10 @@ for image in images:
         continue
     why = reason(image)
     if why is not None:
-        for repo, tag in image["tags"]:
-            sys.stdout.write(f"keep\t{repo}:{tag}\t{why}\n")
+        for name in image["names"]:
+            sys.stdout.write(f"keep\t{name}\t{why}\n")
         continue
-    refs = ",".join(f"{repo}:{tag}" for repo, tag in image["tags"])
+    refs = ",".join(image["names"])
     sys.stdout.write(f"remove\t{image['id']}\t{image['size']}\t{refs}\n")
 PY
 }

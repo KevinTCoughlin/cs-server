@@ -409,10 +409,15 @@ listing = []
 listing += rows("a", [repo + ":1.6.0"], 5)
 listing += rows("b", [repo + ":1.5.0"], 30)
 listing += rows("c", [repo + ":latest", repo + ":1.4.0"], 60)
+# Pulled by digest: the only name is repo@sha256:..., and podman shows no tag.
+listing += rows("d", ["docker.io/library/debian@sha256:" + "9" * 64], 40)
+listing += rows("e", [repo + "@sha256:" + "e" * 63 + "d"], 20)
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(listing, fh, indent=4)
 PY
 printf '%s\n' 'ghcr.io/kevintcoughlin/cs-server:1.6.0|aaaaaaaaaaaa' > "${PS_ALL_FILE}"
+printf '[Container]\nImage=ghcr.io/kevintcoughlin/cs-server:sha-eeeeeee@sha256:%sd\n' \
+    "$(printf 'e%.0s' {1..63})" > "${QUAD}/stopped.container"
 
 run_prune --dry-run
 [[ "${status}" -eq 0 ]] || fail "rows dry-run: ${output}"
@@ -420,7 +425,13 @@ assert_eq "an image with two tags is planned once" "1" \
     "$(grep -c 'would remove .*cs-server:1.4.0' <<< "${output}")"
 assert_contains "an image with two tags names both" "${output}" \
     "would remove ghcr.io/kevintcoughlin/cs-server:latest, ghcr.io/kevintcoughlin/cs-server:1.4.0 (sha256:cccccccccccc"
-assert_contains "an image with two tags is counted once" "${output}" "would free 1.00 GiB"
+assert_contains "an image with two tags is counted once" "${output}" "would free 2.00 GiB"
+assert_contains "a digest-only name is printed as stored" "${output}" \
+    "would remove docker.io/library/debian@sha256:9999"
+assert_not_contains "a digest-only name is not called latest" "${output}" "debian:latest"
+assert_contains "a digest-only name pinned by a stopped unit stays" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server@sha256:eeee"
+assert_contains "the stopped unit's pin is the reason" "${output}" "d (quadlet)"
 assert_contains "rows keep the running release" "${output}" \
     "keep ghcr.io/kevintcoughlin/cs-server:1.6.0 (container)"
 assert_contains "rows keep the previous release" "${output}" \
@@ -430,7 +441,8 @@ run_prune
 [[ "${status}" -eq 0 ]] || fail "rows prune: ${output}"
 assert_eq "an image with two tags is deleted once" "1" \
     "$(grep -c '^rmi -- sha256:cccccccccccc' "${WORK}/rmi.log")"
-assert_contains "rows prune counts the image once" "${output}" "freed 1.00 GiB"
+assert_contains "rows prune counts the image once" "${output}" "freed 2.00 GiB"
+assert_not_contains "rows prune keeps the digest pin" "$(cat "${WORK}/rmi.log")" "sha256:eeeeeeeeeeee"
 
 IMAGES_FILE="${FIRST_IMAGES}"
 PS_ALL_FILE="${FIRST_PS_ALL}"
