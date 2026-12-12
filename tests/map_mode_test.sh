@@ -191,6 +191,9 @@ assert_contains "climb keeps two checkpoints" "${sma}" 'CP_SLOTS_CLIMB 2'
 assert_contains "spectating stops the run" "${sma}" 'CS_TEAM_SPECTATOR'
 assert_contains "the plugin logs which checkpoint rules it picked" "${sma}" \
     'checkpoints %s'
+sk=$(cat "${ROOT}/plugins/amxmodx/scripting/scoutzknivez.sma")
+assert_contains "hostname is reapplied after server.cfg" "${sk}" 'apply_server_hostname();'
+assert_contains "hostname comes from SERVER_HOSTNAME" "${sk}" 'get_localinfo("sk_hostname"'
 
 # The published image has none of these maps. The movement unit bind-mounts
 # each one from ~/cs-maps. FastDL must not file-mount the fastdl=no rows.

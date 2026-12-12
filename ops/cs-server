@@ -58,7 +58,7 @@ MEMORY="${CS_MEMORY:-640M}"
 CPUS="${CS_CPUS:-2}"
 LA_DIR="${HOME}/Library/LaunchAgents"
 GUI="gui/$(id -u)"
-CONFIG_FILES=(server.cfg mapcycle.txt mapcycle-dust2.txt mapcycle-nipper.txt mapcycle-nipper-xmas.txt mapcycle-climb.txt mapcycle-surf.txt mapcycle-movement.txt)
+CONFIG_FILES=(server.cfg mapcycle.txt mapcycle-dust2.txt mapcycle-dust2-xmas.txt mapcycle-nipper.txt mapcycle-nipper-xmas.txt mapcycle-climb.txt mapcycle-surf.txt mapcycle-movement.txt)
 
 log() {
     local ts

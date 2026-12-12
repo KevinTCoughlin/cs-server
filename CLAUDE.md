@@ -51,6 +51,7 @@ config/
   server.cfg               Game server settings (gravity, air control, rounds)
   mapcycle.txt             Map rotation (scoutzknivez variants, fy_iceworld, cs_winter_assault)
   mapcycle-dust2.txt       Dust 2 rotation (de_dust2, de_dust2_xmas)
+  mapcycle-dust2-xmas.txt  de_dust2_xmas only (24/7 Christmas Dust 2)
   mapcycle-nipper.txt      Nipper Friday (knife mode) rotation
   mapcycle-nipper-xmas.txt Nipper Friday Christmas rotation (Dec 1 to Jan 6)
   mapcycle-climb.txt       Climb mode (KZ) rotation
@@ -158,7 +159,8 @@ tests/
 | `MAXPLAYERS` | `20` | Max player slots |
 | `PORT` | `27015` | Server port |
 | `BOTS` | `1` | Enable ZBots (1=on, 0=off) |
-| `MAPCYCLE` | `mapcycle.txt` | Mapcycle file (e.g. `mapcycle-dust2.txt`, `mapcycle-nipper.txt`) |
+| `MAPCYCLE` | `mapcycle.txt` | Mapcycle file (e.g. `mapcycle-dust2.txt`, `mapcycle-dust2-xmas.txt`, `mapcycle-nipper.txt`) |
+| `SERVER_HOSTNAME` | empty | Browser title. Set after `server.cfg` on every map so that file cannot replace it. 1 to 63 of the `CS_HOSTNAME` alphabet |
 | `SERVER_IP_WAIT` | `30` | Seconds the entrypoint waits for `SERVER_IP` to be bindable (a UDP bind through perl; `HLDS_BIND_CHECK` stubs it in tests) before starting anyway with a warning |
 | `MODE` | `scoutz` | Startup game mode: `scoutz`, `knife`, `vanilla`, `match`, `climb` or `surf` (vanilla and match default `MAP` to `de_dust2` and `MAPCYCLE` to `mapcycle-dust2.txt`; climb and surf default to `mapcycle-<mode>.txt`, its first map in the image and `BOTS=0`) |
 | `FASTDL_URL` | empty | http(s) URL for `sv_downloadurl`; passed on the HLDS command line, never set in `server.cfg` (re-exec'd every map) |

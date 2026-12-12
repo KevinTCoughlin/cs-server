@@ -170,6 +170,24 @@ if [[ -n "${HOSTNAME_CFG}" && ! "${HOSTNAME_CFG}" =~ ${HOSTNAME_RE} ]]; then
     printf '[error] Invalid CS_HOSTNAME: %s (1 to 63 letters, digits, spaces and []()|#!.,:@&+_-)\n' "${HOSTNAME_CFG}" >&2
     exit 1
 fi
+# Runtime title. Unlike CS_HOSTNAME it is not written into server.cfg; the
+# entrypoint and the mode plugin apply it after that file on every map.
+SERVER_HOSTNAME="${SERVER_HOSTNAME:-}"
+if [[ -n "${SERVER_HOSTNAME}" && ! "${SERVER_HOSTNAME}" =~ ${HOSTNAME_RE} ]]; then
+    printf '[error] Invalid SERVER_HOSTNAME: %s (1 to 63 letters, digits, spaces and []()|#!.,:@&+_-)\n' "${SERVER_HOSTNAME}" >&2
+    exit 1
+fi
+MAP_OVERRIDE="${CS_MAP:-}"
+CYCLE_OVERRIDE="${CS_MAPCYCLE:-}"
+NAME_RE='^[A-Za-z0-9_][A-Za-z0-9_.-]*$'
+if [[ -n "${MAP_OVERRIDE}" && ! "${MAP_OVERRIDE}" =~ ${NAME_RE} ]]; then
+    printf '[error] Invalid CS_MAP: %s (letters, digits, dot, underscore, hyphen)\n' "${MAP_OVERRIDE}" >&2
+    exit 1
+fi
+if [[ -n "${CYCLE_OVERRIDE}" && ! "${CYCLE_OVERRIDE}" =~ ${NAME_RE} ]]; then
+    printf '[error] Invalid CS_MAPCYCLE: %s (letters, digits, dot, underscore, hyphen)\n' "${CYCLE_OVERRIDE}" >&2
+    exit 1
+fi
 # set_names: the service, config directory and state volume of INSTANCE.
 set_names() {
     SERVICE_NAME="scoutzknivez"
@@ -417,7 +435,10 @@ Environment:
   CS_GSLT=<token>          32-hex Steam token (app 10 for CS, app 30 for DoD)
   CS_INSECURE=1            -insecure, without hiding the server (-nomaster)
   CS_MODE=<mode>           Start in scoutz (default), knife, vanilla, match, climb, surf or auto
+  CS_MAP=<map>             Starting map (overrides the mode default)
+  CS_MAPCYCLE=<file>       Map rotation file (overrides the mode default)
   CS_BOTS=0                No bots
+  SERVER_HOSTNAME=<name>   Browser title. Applied after server.cfg on every map
   CS_FASTDL=1              Also serve the maps to clients over HTTP (port 27080/tcp)
   CS_MAPS_LOCAL=1          Mount ~/cs-maps into the server (CS_MAPS_HOST). FastDL
                            serves fastdl=yes and hostdl=yes files from that tree
@@ -719,7 +740,7 @@ do_install() {
 
 # Files bind-mounted into the container. Keep in sync with compose.yml and
 # quadlet/scoutzknivez.container (tests/mounts_test.sh checks all of them).
-CONFIG_FILES=(server.cfg mapcycle.txt mapcycle-dust2.txt mapcycle-nipper.txt mapcycle-nipper-xmas.txt mapcycle-climb.txt mapcycle-surf.txt mapcycle-movement.txt)
+CONFIG_FILES=(server.cfg mapcycle.txt mapcycle-dust2.txt mapcycle-dust2-xmas.txt mapcycle-nipper.txt mapcycle-nipper-xmas.txt mapcycle-climb.txt mapcycle-surf.txt mapcycle-movement.txt)
 CONFIG_DIRS=(modes)
 # Another game has its stock settings and one map cycle, and no modes.
 # Day of Defeat mounts the pub and match files so an admin can edit them.
@@ -828,6 +849,12 @@ start_map() {
             START_CYCLE="mapcycle.txt"
             START_PLAYERS=16
         fi
+    fi
+    if [[ -n "${MAP_OVERRIDE}" ]]; then
+        START_MAP="${MAP_OVERRIDE}"
+    fi
+    if [[ -n "${CYCLE_OVERRIDE}" ]]; then
+        START_CYCLE="${CYCLE_OVERRIDE}"
     fi
 }
 
@@ -1170,6 +1197,10 @@ quadlet_unit() {
     if [[ "${INSECURE}" == "1" ]]; then
         insecure_env="Environment=INSECURE=1"$'\n'
     fi
+    local hostname_env=""
+    if [[ -n "${SERVER_HOSTNAME}" ]]; then
+        hostname_env="Environment=SERVER_HOSTNAME=${SERVER_HOSTNAME}"$'\n'
+    fi
 
     cat << QUADLET
 [Unit]
@@ -1188,7 +1219,7 @@ Environment=PORT=${PORT}
 Environment=BOTS=${BOTS}
 Environment=MAPCYCLE=${START_CYCLE}
 Environment=LAN_MODE=${lan_mode}
-${mode_env}${dod_env}${insecure_env}Environment=LOGS=1
+${mode_env}${dod_env}${insecure_env}${hostname_env}Environment=LOGS=1
 Environment=LOG_RETENTION_DAYS=30${fastdl_env}${server_ip_env}${metrics_env}
 ReadOnly=true
 Tmpfs=/tmp
@@ -1345,6 +1376,9 @@ install_docker() {
     fi
     if [[ "${INSECURE}" == "1" ]]; then
         game_args+=(-e INSECURE=1)
+    fi
+    if [[ -n "${SERVER_HOSTNAME}" ]]; then
+        game_args+=(-e "SERVER_HOSTNAME=${SERVER_HOSTNAME}")
     fi
     if [[ "${MAPS_LOCAL_ON}" == "1" ]]; then
         local maps_lines=""

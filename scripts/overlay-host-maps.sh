@@ -235,6 +235,10 @@ maps_apply_game() {
         maps_die "${MAPS_LOCAL}/maps has no .bsp files. Populate ~/cs-maps with: just fetch-maps-host" || return 1
     fi
     while IFS= read -r rel; do
+        # Placeholder meshes are mounted writable below, not as game files.
+        case "${rel}" in
+            nav/*.nav) continue ;;
+        esac
         if ! maps_valid_rel "${rel}"; then
             case "/${rel}/" in
                 */../*)
@@ -370,6 +374,30 @@ maps_stage_fastdl() {
     printf '%s\n' "${MAPS_STAGE}"
 }
 
+# A host bsp that did not ship a mesh. The file is created empty (mode 666)
+# and mounted writable, without :ro, over maps/<name>.nav. The container user
+# is not the host owner, and a read-only root cannot replace a symlink, so
+# ZBot writes this file in place. A maps/<name>.nav that already exists is
+# the mesh from the archive and stays on the read-only file mount.
+maps_ensure_nav_file() {
+    local host=$1 name=$2 path
+    path="${host}/nav/${name}.nav"
+    if [[ -e "${path}" && ! -f "${path}" ]]; then
+        maps_die "${path} exists and is not a file" || return 1
+    fi
+    mkdir -p "${host}/nav"
+    if [[ ! -e "${path}" ]]; then
+        : > "${path}"
+    fi
+    chmod 666 "${path}"
+}
+
+maps_nav_volume() {
+    local prefix=$1 game=$2 name=$3
+    printf 'Volume=%s/nav/%s.nav:/hlds/%s/maps/%s.nav:Z\n' \
+        "${prefix}" "${name}" "${game}" "${name}"
+}
+
 maps_quadlet_block() {
     local fastdl=${1:-0} name root here
     here=$(maps_here)
@@ -384,6 +412,7 @@ maps_quadlet_block() {
             fi
             printf 'Volume=%s/maps/%s.bsp:/hlds/cstrike/maps/%s.bsp:ro,Z\n' \
                 "${MAPS_UNIT_PREFIX}" "${name}" "${name}"
+            maps_nav_volume "${MAPS_UNIT_PREFIX}" cstrike "${name}"
         done < <(bash "${root}/scripts/movement-maps.sh")
     fi
     printf '%s\n' "Environment=MAPS_LOCAL=/maps-local"
@@ -412,6 +441,7 @@ maps_volume_block() {
             continue
         fi
         case "${rel}" in
+            nav/*.nav) continue ;;
             maps/*)
                 name=$(maps_name_of "${rel##*/}")
                 if [[ -n "${name}" ]] && maps_is_stock "${name}"; then
@@ -420,6 +450,19 @@ maps_volume_block() {
                 ;;
         esac
         printf 'Volume=%s/%s:/hlds/%s/%s:ro,Z\n' "${prefix}" "${rel}" "${game}" "${rel}"
+    done < <(maps_list_host "${host}")
+    while IFS= read -r rel; do
+        case "${rel}" in
+            maps/*.bsp) ;;
+            *) continue ;;
+        esac
+        name=$(maps_name_of "${rel##*/}")
+        [[ -n "${name}" ]] || continue
+        if [[ -f "${host}/maps/${name}.nav" ]]; then
+            continue
+        fi
+        maps_ensure_nav_file "${host}" "${name}" || return 1
+        maps_nav_volume "${prefix}" "${game}" "${name}"
     done < <(maps_list_host "${host}")
     printf '%s\n' "Environment=MAPS_LOCAL=/maps-local"
     printf '%s\n' "# maps-local: end"

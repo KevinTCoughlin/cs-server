@@ -137,6 +137,7 @@ Climb maps are neither, so they stay off the sidecar. `de_dust2_xmas` is
 `hostdl=yes` and `fastdl=no`: fetch it with `just fetch-maps-host de_dust2_xmas`,
 then `CS_FASTDL=1 CS_MAPS_LOCAL=1 bash install.sh`. No extra environment
 variable. The published image, the git repo, and GitHub Pages still omit it.
+A 24/7 pod is `CS_INSTANCE=xmas CS_PORT=27018 CS_MODE=vanilla CS_MAP=de_dust2_xmas CS_MAPCYCLE=mapcycle-dust2-xmas.txt CS_BOTS=1` plus those two flags, and optional `SERVER_HOSTNAME`. Host maps without a `.nav` get `~/cs-maps/nav/<map>.nav` mounted writable so bots can save the mesh on a read-only root.
 
 `just fetch-maps-host` (or `bash scripts/fetch-maps-host.sh`) fills the
 directory from `maps/manifest.tsv` for the movement rotation. Each download

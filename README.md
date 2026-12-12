@@ -523,6 +523,7 @@ Edit files in `config/` — they're bind-mounted into the container:
 | `config/server.cfg` | Settings shared by every mode (rates, bots, limits, hostname) |
 | `config/mapcycle.txt` | Map rotation: `scoutzknivez`, `scoutzknivez_2k`, `scoutzknivez_bender`, `fy_iceworld`, `cs_winter_assault` |
 | `config/mapcycle-dust2.txt` | Dust 2 rotation: classic `de_dust2` and `de_dust2_xmas` |
+| `config/mapcycle-dust2-xmas.txt` | `de_dust2_xmas` only, for a 24/7 Christmas Dust 2 server |
 | `config/mapcycle-nipper.txt` | Nipper Friday (knife mode) rotation |
 | `config/mapcycle-nipper-xmas.txt` | Nipper Friday Christmas rotation (Dec 1 to Jan 6) |
 | `config/mapcycle-climb.txt` | Climb mode (KZ) rotation |
@@ -558,6 +559,23 @@ CS_FASTDL=1 CS_MAPS_LOCAL=1 bash install.sh
 ```
 
 `fetch-maps-host` with a name checks the zip against its pinned SHA-256 and writes the bsp, the `.res`, the sound, the models and the skies under `~/cs-maps`. `CS_MAPS_LOCAL=1` bind-mounts those files into the game server. `CS_FASTDL=1` points `FASTDL_URL` at the sidecar and mounts the same tree at `/maps-local` with no per-file mounts (those would publish every host file). The sidecar serves `hostdl=yes` and `fastdl=yes` only. Climb maps stay `hostdl` unset, so they stay off it. No extra environment variable. Run that installer once the unit's image contains this manifest. The installer leaves an existing `mapcycle-dust2.txt` alone; copy the new file into the config directory only after the map is mounted.
+
+#### A 24/7 Christmas Dust 2 server
+
+`config/mapcycle-dust2-xmas.txt` is only `de_dust2_xmas`. It is mounted with the other map cycles. A second pod, beside the main server:
+
+```bash
+just fetch-maps-host de_dust2_xmas
+CS_INSTANCE=xmas CS_PORT=27018 CS_MODE=vanilla \
+  CS_MAP=de_dust2_xmas CS_MAPCYCLE=mapcycle-dust2-xmas.txt \
+  CS_BOTS=1 CS_FASTDL=1 CS_MAPS_LOCAL=1 \
+  SERVER_HOSTNAME='Christmas Dust2' \
+  bash install.sh
+```
+
+`SERVER_HOSTNAME` is optional. The entrypoint passes it on the HLDS command line after `server.cfg`, and `scoutzknivez.amxx` sets it again after every map, because `server.cfg` (and some mode files) set `hostname` and the plugin re-execs them. Quotes, semicolons, backslashes and control characters are refused. 1 to 63 characters.
+
+The map has no `.nav`. `CS_MAPS_LOCAL=1` creates `~/cs-maps/nav/de_dust2_xmas.nav` (mode 666) and bind-mounts it writable, without `:ro`, over `maps/de_dust2_xmas.nav`. The root stays read-only. ZBot writes the mesh there once. A `.nav` that came with the archive stays on the read-only file mount instead. The FastDL sidecar does not get that mount.
 
 ### Friday Dust 2
 

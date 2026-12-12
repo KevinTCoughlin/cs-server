@@ -183,6 +183,11 @@ assert_contains "volumes mounts the custom bsp" "${vol}" \
     "Volume=%h/cs-maps/maps/kz_fromhost.bsp:/hlds/cstrike/maps/kz_fromhost.bsp:ro,Z"
 assert_contains "volumes mounts the sound" "${vol}" \
     "Volume=%h/cs-maps/sound/horn.wav:/hlds/cstrike/sound/horn.wav:ro,Z"
+assert_contains "volumes mounts a writable nav" "${vol}" \
+    "Volume=%h/cs-maps/nav/kz_fromhost.nav:/hlds/cstrike/maps/kz_fromhost.nav:Z"
+[[ -f "${WORK}/host/nav/kz_fromhost.nav" ]] || fail "volumes did not create the nav file"
+assert_not_contains "writable nav is not read-only" "${vol}" \
+    "nav/kz_fromhost.nav:/hlds/cstrike/maps/kz_fromhost.nav:ro"
 
 # A model and a gfx/env sky are mounted like a sound. FastDL serves one only
 # when its row is fastdl=yes.
