@@ -53,8 +53,9 @@ fi
 
 blocked=" "
 # Basenames of extras on rows that are not cleared (a wad in the game
-# directory, a sound under sound/). The map name alone does not catch them:
-# de_vegas.wad is not a map called de_vegas.
+# directory, a sound under sound/, a model under models/, a sky under
+# gfx/env/). The map name alone does not catch them: de_vegas.wad is not a
+# map called de_vegas, and lekstok.mdl is not a map called lekstok.
 blocked_files=" "
 allowlist=""
 while IFS= read -r name; do
@@ -122,14 +123,15 @@ check_dir() {
     local dir=$1 label=$2 path base
     local -a found=()
     [[ -d "${dir}" ]] || { echo "[check-published-maps] ${dir} is not a directory" >&2; exit 1; }
-    for path in "${dir}"/*; do
+    while IFS= read -r path; do
+        [[ -n "${path}" ]] || continue
         [[ -f "${path}" || -L "${path}" ]] || continue
         base=${path##*/}
         consider "${label}" "${base}"
         case "${base}" in
             *.bsp | *.bsp.bz2) found+=("$(map_of "${base}")") ;;
         esac
-    done
+    done < <(find "${dir}" -mindepth 1 \( -type f -o -type l \) -print | LC_ALL=C sort)
     if [[ ${#found[@]} -eq 0 ]]; then
         report_names "${label}"
     else
@@ -180,6 +182,19 @@ shopt -s nullglob
 for f in /hlds/cstrike/*.wad; do
     printf "%s\n" "${f##*/}"
 done
+emit_basenames() {
+    dir=$1
+    label=$2
+    pattern=$3
+    if [ -d "$dir" ]; then
+        printf "# %s\n" "$label"
+        find "$dir" -type f -name "$pattern" -printf "%f\\n" | LC_ALL=C sort -u
+    else
+        printf "# missing %s\n" "$label"
+    fi
+}
+emit_basenames /hlds/cstrike/models "game models" "*.mdl"
+emit_basenames /hlds/cstrike/gfx/env "game skies" "*.tga"
 ')
     label=""
     names=()
@@ -199,7 +214,7 @@ done
                 consider "${label:-image}" "${line}"
                 case "${line}" in
                     *.bsp | *.bsp.bz2) names+=("$(map_of "${line}")") ;;
-                    *.wad) names+=("${line}") ;;
+                    *.wad | *.mdl | *.tga) names+=("${line}") ;;
                 esac
                 ;;
         esac

@@ -184,4 +184,33 @@ assert_contains "volumes mounts the custom bsp" "${vol}" \
 assert_contains "volumes mounts the sound" "${vol}" \
     "Volume=%h/cs-maps/sound/horn.wav:/hlds/cstrike/sound/horn.wav:ro,Z"
 
+# A model and a gfx/env sky are mounted like a sound. FastDL serves one only
+# when its row is fastdl=yes.
+mkdir -p "${WORK}/assets/maps" "${WORK}/assets/models/xmasblock" "${WORK}/assets/gfx/env"
+printf 'yes\n' > "${WORK}/assets/maps/cleared_one.bsp"
+printf 'mdl\n' > "${WORK}/assets/models/xmasblock/lekstok.mdl"
+printf 'tga\n' > "${WORK}/assets/gfx/env/arcnbk.tga"
+printf '%s\n' \
+    $'cleared_one\thttps://example.invalid/c\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ttest\ttest\tmodels/xmasblock/lekstok.mdl\tyes' \
+    $'de_dust2_xmas\thttps://example.invalid/d\tbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\ttest\ttest\tgfx/env/arcnbk.tga\tno' \
+    > "${WORK}/assets-manifest.tsv"
+asset_vol=$(bash "${SCRIPT}" volumes --host "${WORK}/assets" --game cstrike --prefix '%h/cs-maps')
+assert_contains "volumes mounts the model" "${asset_vol}" \
+    "Volume=%h/cs-maps/models/xmasblock/lekstok.mdl:/hlds/cstrike/models/xmasblock/lekstok.mdl:ro,Z"
+assert_contains "volumes mounts the sky" "${asset_vol}" \
+    "Volume=%h/cs-maps/gfx/env/arcnbk.tga:/hlds/cstrike/gfx/env/arcnbk.tga:ro,Z"
+mkdir -p "${WORK}/asset-stage"
+asset_stage=$(
+    MAPS_LOCAL="${WORK}/assets" \
+        MAPS_MANIFEST="${WORK}/assets-manifest.tsv" \
+        HLDS_ROOT="${WORK}/image" \
+        MAPS_STAGE_ROOT="${WORK}/asset-stage/fastdl-root" \
+        GAME=cstrike \
+        bash "${SCRIPT}" stage 2>"${WORK}/asset-stage.err"
+)
+[[ -f "${asset_stage}/cstrike/models/xmasblock/lekstok.mdl" ]] || fail "fastdl=yes model was not served"
+[[ ! -e "${asset_stage}/cstrike/gfx/env/arcnbk.tga" ]] || fail "fastdl=no sky was served"
+assert_contains "fastdl=no sky is named in the log" "$(cat "${WORK}/asset-stage.err")" \
+    "not serving gfx/env/arcnbk.tga"
+
 printf 'maps local tests passed\n'

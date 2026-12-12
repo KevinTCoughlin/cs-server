@@ -50,7 +50,7 @@ ops/sandbox/               HLDS sandbox: Quadlet drop-ins, game-user egress filt
 config/
   server.cfg               Game server settings (gravity, air control, rounds)
   mapcycle.txt             Map rotation (scoutzknivez variants, fy_iceworld, cs_winter_assault)
-  mapcycle-dust2.txt       Dust 2 rotation (classic de_dust2)
+  mapcycle-dust2.txt       Dust 2 rotation (de_dust2, de_dust2_xmas)
   mapcycle-nipper.txt      Nipper Friday (knife mode) rotation
   mapcycle-nipper-xmas.txt Nipper Friday Christmas rotation (Dec 1 to Jan 6)
   mapcycle-climb.txt       Climb mode (KZ) rotation

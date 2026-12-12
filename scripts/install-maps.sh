@@ -14,6 +14,12 @@
 #       that are not cleared for redistribution.
 #
 #   install-maps.sh <src> <dest>
+#
+# maps/wads/*.wad is copied to the game directory (the parent of <dest>).
+# maps/models/<path>.mdl and maps/gfx/env/<name>.tga are copied to the same
+# paths under the game directory. A published build (MAP_POLICY=cleared)
+# copies one of those only when a fastdl=yes row lists it. The path rules
+# match scripts/fetch-maps.sh: no `..`, and only those shapes.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -39,6 +45,15 @@ map_of() {
     printf '%s\n' "${base%.*}"
 }
 
+# Keep these in step with scripts/fetch-maps.sh.
+is_model_extra() {
+    [[ "$1" =~ ^models/[A-Za-z0-9_][A-Za-z0-9_/-]*\.mdl$ && "$1" != *..* ]]
+}
+
+is_sky_extra() {
+    [[ "$1" =~ ^gfx/env/[A-Za-z0-9_][A-Za-z0-9_-]*\.tga$ && "$1" != *..* ]]
+}
+
 blocked=" "
 if [[ "${policy}" == cleared ]]; then
     while IFS= read -r name; do
@@ -51,7 +66,12 @@ shopt -s nullglob dotglob
 for path in "${src}"/*; do
     base=${path##*/}
     if [[ ! -f "${path}" && ! -L "${path}" ]]; then
-        echo "[install-maps] skipping ${base}: not a file" >&2
+        # wads/, models/ and gfx/ are copied further down, into the game
+        # directory rather than into maps/.
+        case "${base}" in
+            wads | models | gfx) ;;
+            *) echo "[install-maps] skipping ${base}: not a file" >&2 ;;
+        esac
         continue
     fi
     name=$(map_of "${base}")
@@ -69,28 +89,33 @@ for path in "${src}"/*; do
     echo "[install-maps] copied ${base}"
 done
 
-# maps/wads/*.wad is a texture archive the map needs in the game directory
-# (cstrike/<name>.wad), not under maps/. A published build copies a wad only
-# when a cleared row lists it. Anything else stays out of the image layer.
+# Wads, models and skies belong in the game directory, not under maps/.
+# A published build copies one only when a cleared row lists it. Anything
+# else stays out of the image layer. A path that leaves the tree is refused.
+game_dir=$(cd "${dest}" && cd .. && pwd)
+wad_allowed=" "
+overlay_allowed=" "
+if [[ "${policy}" == cleared && ( -d "${src}/wads" || -d "${src}/models" || -d "${src}/gfx" ) ]]; then
+    extra_manifest="${MAPS_MANIFEST:-$(cd "${HERE}/.." && pwd)/maps/manifest.tsv}"
+    [[ -f "${extra_manifest}" ]] || { echo "[install-maps] missing ${extra_manifest}" >&2; exit 1; }
+    while IFS= read -r extra_row || [[ -n "${extra_row}" ]]; do
+        IFS=$'\037' read -r _extra_name _extra_url _extra_sum _extra_license _extra_attr extra_extras extra_fastdl <<< "${extra_row//$'\t'/$'\037'}"
+        [[ "${extra_fastdl:-no}" == yes ]] || continue
+        [[ -n "${extra_extras}" && "${extra_extras}" != "-" ]] || continue
+        extra_list=()
+        IFS=',' read -r -a extra_list <<< "${extra_extras}"
+        for extra in ${extra_list[@]+"${extra_list[@]}"}; do
+            if [[ "${extra}" == *.wad && "${extra}" != */* ]]; then
+                wad_allowed+="${extra} "
+            elif is_model_extra "${extra}" || is_sky_extra "${extra}"; then
+                overlay_allowed+="${extra} "
+            fi
+        done
+    done < "${extra_manifest}"
+fi
+
 wad_src="${src}/wads"
 if [[ -d "${wad_src}" ]]; then
-    game_dir=$(cd "${dest}" && cd .. && pwd)
-    wad_allowed=" "
-    if [[ "${policy}" == cleared ]]; then
-        wad_manifest="${MAPS_MANIFEST:-$(cd "${HERE}/.." && pwd)/maps/manifest.tsv}"
-        [[ -f "${wad_manifest}" ]] || { echo "[install-maps] missing ${wad_manifest}" >&2; exit 1; }
-        while IFS= read -r wad_row || [[ -n "${wad_row}" ]]; do
-            IFS=$'\037' read -r _wad_name _wad_url _wad_sum _wad_license _wad_attr wad_extras wad_fastdl <<< "${wad_row//$'\t'/$'\037'}"
-            [[ "${wad_fastdl:-no}" == yes ]] || continue
-            [[ -n "${wad_extras}" && "${wad_extras}" != "-" ]] || continue
-            wad_extra_list=()
-            IFS=',' read -r -a wad_extra_list <<< "${wad_extras}"
-            for wad_extra in ${wad_extra_list[@]+"${wad_extra_list[@]}"}; do
-                [[ "${wad_extra}" == *.wad && "${wad_extra}" != */* ]] || continue
-                wad_allowed+="${wad_extra} "
-            done
-        done < "${wad_manifest}"
-    fi
     for wad_path in "${wad_src}"/*.wad; do
         [[ -f "${wad_path}" ]] || continue
         wad_base=${wad_path##*/}
@@ -107,6 +132,54 @@ if [[ -d "${wad_src}" ]]; then
     done
 fi
 
+copy_overlay_tree() {
+    local sub=$1 path rel parent own dest_path
+    [[ -d "${src}/${sub}" ]] || return 0
+    while IFS= read -r path; do
+        [[ -n "${path}" ]] || continue
+        rel=${path#"${src}/"}
+        if [[ "${rel}" == /* || "${rel}" == *..* || "${rel}" == *//* ]]; then
+            echo "[install-maps] refusing ${rel}" >&2
+            exit 1
+        fi
+        if ! is_model_extra "${rel}" && ! is_sky_extra "${rel}"; then
+            echo "[install-maps] skipping ${rel}: not a models/<path>.mdl or gfx/env/<name>.tga extra" >&2
+            continue
+        fi
+        if [[ "${policy}" == cleared && "${overlay_allowed}" != *" ${rel} "* ]]; then
+            echo "[install-maps] extra not cleared, left out: ${rel}"
+            continue
+        fi
+        dest_path="${game_dir}/${rel}"
+        case "${dest_path}" in
+            "${game_dir}/models/"* | "${game_dir}/gfx/env/"*) ;;
+            *)
+                echo "[install-maps] refusing ${rel}" >&2
+                exit 1
+                ;;
+        esac
+        parent=${dest_path%/*}
+        mkdir -p "${parent}"
+        cp "${path}" "${dest_path}"
+        chmod 644 "${dest_path}"
+        if id hlds >/dev/null 2>&1; then
+            chown hlds:hlds "${dest_path}"
+            own=${rel%/*}
+            while [[ "${own}" == */* ]]; do
+                chown hlds:hlds "${game_dir}/${own}"
+                own=${own%/*}
+            done
+        fi
+        echo "[install-maps] copied ${rel} into the game directory"
+    done < <(find "${src}/${sub}" -type f -print | LC_ALL=C sort)
+}
+
+copy_overlay_tree models
+copy_overlay_tree gfx
+
 if [[ "${policy}" == cleared ]]; then
-    bash "${HERE}/check-published-maps.sh" "${dest}"
+    check_dirs=("${dest}")
+    [[ -d "${game_dir}/models" ]] && check_dirs+=("${game_dir}/models")
+    [[ -d "${game_dir}/gfx" ]] && check_dirs+=("${game_dir}/gfx")
+    bash "${HERE}/check-published-maps.sh" "${check_dirs[@]}"
 fi

@@ -522,7 +522,7 @@ Edit files in `config/` — they're bind-mounted into the container:
 |------|---------|
 | `config/server.cfg` | Settings shared by every mode (rates, bots, limits, hostname) |
 | `config/mapcycle.txt` | Map rotation: `scoutzknivez`, `scoutzknivez_2k`, `scoutzknivez_bender`, `fy_iceworld`, `cs_winter_assault` |
-| `config/mapcycle-dust2.txt` | Dust 2 rotation (classic de_dust2) |
+| `config/mapcycle-dust2.txt` | Dust 2 rotation: classic `de_dust2` and `de_dust2_xmas` |
 | `config/mapcycle-nipper.txt` | Nipper Friday (knife mode) rotation |
 | `config/mapcycle-nipper-xmas.txt` | Nipper Friday Christmas rotation (Dec 1 to Jan 6) |
 | `config/mapcycle-climb.txt` | Climb mode (KZ) rotation |
@@ -543,6 +543,16 @@ just fetch-maps && just build    # MAP_POLICY=local, the compose and Apple conta
 `fy_iceworld` needs `de_vegas.wad` from the same zip (the `lv_marble` texture). The fetch writes that wad and a `fy_iceworld.res` that lists it, so clients download the wad with the map. Its other textures and the `snow` sky ship with Counter-Strike. `cs_winter_assault` uses stock wads, the stock `snowlake_` sky, and stock sounds and models. Neither archive includes a bot `.nav`. The local image links a missing mesh into the state volume, and bots write it once on the first load.
 
 On a server that bind-mounts `mapcycle.txt`, copy the new file into the config directory only after the maps are in the container. The installer leaves an existing `mapcycle.txt` alone. `rtv` offers a map once its `.bsp` is on the server.
+
+#### de_dust2_xmas
+
+`mapcycle-dust2.txt` also lists `de_dust2_xmas`, xPaw's Christmas Dust 2 (a full defusal layout). It is pinned in `maps/manifest.tsv` and fetched with `just fetch-maps`. Ghost535992 re-uploaded it, so the row is `unknown-no-fastdl` and `fastdl=no`: the published image does not contain it, and FastDL does not host it. A private build does, the same way as the maps above.
+
+The zip's `.res` lists `sound/xmasblock/coolwind2.wav`, four models under `models/xmasblock/`, and the six `gfx/env/arcn*.tga` sky faces. Textures are embedded in the bsp. The archive has no wad and no bot `.nav`. The local image links the missing mesh into the state volume, and bots write it once on the first load. The Dec 1 to Jan 6 Christmas rotation is Nipper's knife maps only, so this map stays on the Dust 2 rotation.
+
+Clients downloading it through the game connection get about 4.1 MiB. At the game's own rate that is about 14 minutes for each new player. FastDL stays off until xPaw's terms allow re-hosting.
+
+On a server that bind-mounts `mapcycle-dust2.txt`, copy the new file into the config directory only after the map is in the container. The installer leaves an existing file alone.
 
 ### Friday Dust 2
 

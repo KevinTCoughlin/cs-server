@@ -253,4 +253,93 @@ assert_contains "FastDL recipe uses the allowlist" "$(cat "${ROOT}/justfile")" "
 assert_contains "compose private builds opt into local maps" "$(cat "${ROOT}/compose.yml")" "MAP_POLICY: \${MAP_POLICY:-local}"
 assert_contains "Apple container private builds opt into local maps" "$(cat "${ROOT}/ops/cs-server")" "MAP_POLICY"
 
+# Models and skies follow the wad rule: a published copy keeps a fastdl=no
+# extra out, and a private copy puts a valid one in the game directory.
+overlay_src="${WORK}/overlay-src"
+overlay_maps="${WORK}/overlay-game/maps"
+mkdir -p "${overlay_src}/models/xmasblock" "${overlay_src}/gfx/env" "${overlay_src}/gfx/other" "${overlay_maps}"
+printf 'mdl' > "${overlay_src}/models/xmasblock/lekstok.mdl"
+printf 'secret' > "${overlay_src}/models/xmasblock/secret.mdl"
+printf 'spr' > "${overlay_src}/models/xmasblock/evil.spr"
+printf 'tga' > "${overlay_src}/gfx/env/arcnbk.tga"
+printf 'notes' > "${overlay_src}/gfx/env/notes.txt"
+printf 'nope' > "${overlay_src}/gfx/other/nope.tga"
+printf 'bsp' > "${overlay_src}/de_dust2_xmas.bsp"
+printf '%s\n' \
+    $'yes-map\thttps://example.invalid/y\tabc\tCC0\tauthor\tmodels/xmasblock/lekstok.mdl,gfx/env/arcnbk.tga\tyes' \
+    $'de_dust2_xmas\thttps://example.invalid/n\tdef\tunknown-no-fastdl\tauthor\tmodels/xmasblock/secret.mdl\tno' \
+    > "${WORK}/overlay-manifest.tsv"
+overlay_out=$(MAP_POLICY=cleared MAPS_MANIFEST="${WORK}/overlay-manifest.tsv" \
+    bash "${ROOT}/scripts/install-maps.sh" "${overlay_src}" "${overlay_maps}" 2>&1)
+[[ -f "${WORK}/overlay-game/models/xmasblock/lekstok.mdl" ]] || fail "cleared install left out a fastdl=yes model"
+[[ -f "${WORK}/overlay-game/gfx/env/arcnbk.tga" ]] || fail "cleared install left out a fastdl=yes sky"
+[[ ! -e "${WORK}/overlay-game/models/xmasblock/secret.mdl" ]] || fail "cleared install copied a fastdl=no model"
+[[ ! -e "${overlay_maps}/de_dust2_xmas.bsp" ]] || fail "cleared install copied de_dust2_xmas.bsp"
+[[ ! -e "${WORK}/overlay-game/models/xmasblock/evil.spr" ]] || fail "cleared install copied a non-model"
+[[ ! -e "${WORK}/overlay-game/gfx/env/notes.txt" ]] || fail "cleared install copied a non-sky"
+[[ ! -e "${WORK}/overlay-game/gfx/other/nope.tga" ]] || fail "cleared install copied a sky outside gfx/env"
+assert_contains "cleared install names the model it skipped" "${overlay_out}" "extra not cleared, left out: models/xmasblock/secret.mdl"
+assert_eq "installed model is mode 644" "644" "$(mode_of "${WORK}/overlay-game/models/xmasblock/lekstok.mdl")"
+
+overlay_priv="${WORK}/overlay-private/maps"
+mkdir -p "${overlay_priv}"
+MAP_POLICY=local bash "${ROOT}/scripts/install-maps.sh" "${overlay_src}" "${overlay_priv}" >/dev/null
+[[ -f "${WORK}/overlay-private/models/xmasblock/lekstok.mdl" ]] || fail "local install left out lekstok.mdl"
+[[ -f "${WORK}/overlay-private/models/xmasblock/secret.mdl" ]] || fail "local install left out a model that is not cleared"
+[[ -f "${WORK}/overlay-private/gfx/env/arcnbk.tga" ]] || fail "local install left out the sky"
+[[ -f "${overlay_priv}/de_dust2_xmas.bsp" ]] || fail "local install left out de_dust2_xmas.bsp"
+[[ ! -e "${WORK}/overlay-private/models/xmasblock/evil.spr" ]] || fail "local install copied a non-model"
+[[ ! -e "${WORK}/overlay-private/gfx/other/nope.tga" ]] || fail "local install copied a sky outside gfx/env"
+cmp -s "${overlay_src}/models/xmasblock/lekstok.mdl" "${WORK}/overlay-private/models/xmasblock/lekstok.mdl" ||
+    fail "local install changed the model"
+
+# A file whose relative path contains '..' is refused before it is copied.
+bad_src="${WORK}/bad-overlay"
+bad_maps="${WORK}/bad-game/maps"
+mkdir -p "${bad_src}/models/xmasblock" "${bad_maps}"
+printf 'x' > "${bad_src}/models/xmasblock/foo..bar.mdl"
+set +e
+bad_out=$(MAP_POLICY=local bash "${ROOT}/scripts/install-maps.sh" "${bad_src}" "${bad_maps}" 2>&1)
+bad_status=$?
+set -e
+[[ "${bad_status}" -ne 0 ]] || fail "a model path containing '..' was accepted"
+assert_contains "model path containing '..' is refused" "${bad_out}" "refusing models/xmasblock/foo..bar.mdl"
+[[ ! -e "${WORK}/bad-game/models/xmasblock/foo..bar.mdl" ]] || fail "refused model was copied"
+
+# An image listing an uncleared model or sky is rejected. A stock name is not.
+cat > "${stub}" <<'EOF'
+#!/bin/sh
+cat <<'LIST'
+# game maps
+de_dust2.bsp
+# fastdl maps
+de_dust2.bsp
+# game wads
+cs_assault.wad
+# game models
+leet.mdl
+lekstok.mdl
+# game skies
+2desertbk.tga
+arcnbk.tga
+LIST
+EOF
+set +e
+output=$(bash "${ROOT}/scripts/check-published-maps.sh" --from-image "${stub}" local/cs-server:ci 2>&1)
+status=$?
+set -e
+[[ "${status}" -eq 1 ]] || fail "an image carrying lekstok.mdl was accepted"
+assert_contains "uncleared model in the image is rejected" "${output}" "lekstok.mdl: not on the redistribution allowlist"
+assert_contains "uncleared sky in the image is rejected" "${output}" "arcnbk.tga: not on the redistribution allowlist"
+assert_not_contains "a stock model is not an uncleared extra" "${output}" "leet.mdl: not on the redistribution allowlist"
+assert_not_contains "a stock sky is not an uncleared extra" "${output}" "2desertbk.tga: not on the redistribution allowlist"
+
+# de_dust2_xmas ships no mesh. The image links every missing .nav into the
+# state volume, which is what lets bots write it once.
+# shellcheck disable=SC2016 # ${nav} is the image build's shell, not this test
+assert_contains "missing nav meshes link into the state volume" \
+    "$(cat "${ROOT}/Containerfile")" 'ln -s "/hlds/state/nav/${nav##*/}"'
+[[ ! -e "${ROOT}/maps/de_dust2_xmas.nav" && ! -e "${ROOT}/docs/cstrike/maps/de_dust2_xmas.nav" ]] ||
+    fail "de_dust2_xmas should not ship a bundled .nav"
+
 printf 'cleared map tests passed\n'

@@ -7,9 +7,11 @@
 # server can still offer it through its slow built-in download.
 #
 # extras (optional): comma-separated files from the same zip the map needs
-# beyond its .bsp/.nav/.res/.txt. Each one is sound/<path>.wav or a <name>.wad
-# that belongs in the game directory. `-` for none. A wad with no .res in the
-# zip gets a generated <name>.res so clients download it.
+# beyond its .bsp/.nav/.res/.txt. Each one is sound/<path>.wav,
+# models/<path>.mdl, gfx/env/<name>.tga, or a <name>.wad that belongs in the
+# game directory. `-` for none. A wad with no .res in the zip gets a generated
+# <name>.res so clients download it. Models and skies are not added to that
+# generated list; a map that needs them ships its own .res.
 #
 # fastdl: `yes` only once the author's terms allow re-hosting. This column
 # is the redistribution allowlist. scripts/cleared-maps.sh is the only
@@ -32,7 +34,9 @@
 # (bkz_toonworld, kz_climbers_b01). All stay off FastDL until an author agrees.
 # Looked at and left out: kz_longjumps2 and kz_kzarg_toonbhop (no timer
 # buttons), kz_egypt_hz (the one map whose author allows redistribution, but
-# .rar only, with custom models and sprites the fetcher does not extract).
+# .rar only; the fetcher accepts a zip or a bsp, and the map also ships
+# sprites, which are still not an extra type). models/<path>.mdl and
+# gfx/env/<name>.tga are extracted.
 #
 # Surf maps (MODE=surf): none has timer buttons (the timer uses zones, see
 # movement.sma) and each needs only its .bsp. surf_nice_fly_4's author chose
@@ -62,6 +66,17 @@
 # The zip is the bsp and a readme. Neither map ships a .nav; a local image
 # links the missing mesh into the state volume so bots can write it once.
 #
+# de_dust2_xmas is xPaw's Christmas Dust 2 (gamebanana.com/mods/83799, the
+# zip). Ghost535992 re-uploaded it, so this is unknown-no-fastdl rather than
+# the site's default CC BY-NC-ND 4.0. Textures are embedded in the bsp. The
+# archive has no wad and no bot .nav. Its .res lists sound/xmasblock/coolwind2.wav,
+# four models under models/xmasblock/ and the six gfx/env/arcn*.tga sky faces
+# (the bsp's skyname is arcn). The worldspawn wad key still names editor wads,
+# including de_dust2_xmas.wad, which the zip does not contain. A local image
+# links the missing mesh into the state volume, the same as the two maps above.
+# Dec 1 to Jan 6 switches Nipper to knife maps only, so this defusal map is on
+# mapcycle-dust2.txt, not mapcycle-nipper-xmas.txt.
+#
 # name	url	sha256	license	attribution	extras	fastdl
 nipperhouse	https://gamebanana.com/dl/1050767	f2055adff3c0c11b77b222f71c2cea9ba3e7e7138be1cbf62f28854b8d28d7c6	CC-BY-NC-ND-4.0	NIPPER (Nathaniel Miller), gamebanana.com/mods/467088	-	no
 ka_beams	https://gamebanana.com/dl/1050767	f2055adff3c0c11b77b222f71c2cea9ba3e7e7138be1cbf62f28854b8d28d7c6	CC-BY-NC-ND-4.0	NIPPER (Nathaniel Miller), gamebanana.com/mods/467088	-	no
@@ -84,3 +99,4 @@ surf_nice_fly	https://gamebanana.com/dl/308762	5315a5435981d473aabde2a5ea254e698
 surf_colorama_beta	https://gamebanana.com/dl/287810	08ba9363bd6263edd54bdef2eddd112b3ae43c327aeeeb855e42927313dd376b	CC-BY-NC-ND-4.0	burden, gamebanana.com author upload	-	no
 fy_iceworld	https://gamebanana.com/dl/427749	ba1f5d7e9cc314bba9189bbbc6787dbea0fdf543c6f5b68a6936ce742a7bcec2	unknown-no-fastdl	Fantasy (level designer); GameBanana re-upload by Arman Ossi Loko, gamebanana.com/mods/86288. Site default CC BY-NC-ND 4.0 is not the author's terms	de_vegas.wad	no
 cs_winter_assault	https://gamebanana.com/dl/1178529	9f13bb27d7fa127ba818a8a0d6f17d23b3b3fe75ff73d889c1880a37eef8acee	unknown-no-fastdl	Tech (bartmcco@pixi.com); GameBanana re-upload by paulus33, gamebanana.com/mods/92568. Site default CC BY-NC-ND 4.0 is not the author's terms	-	no
+de_dust2_xmas	https://gamebanana.com/dl/316147	f856ff9df6d13274209d90894de08ef4435a6c6e8091baeb83cb71d1e08472e5	unknown-no-fastdl	xPaw (author); GameBanana re-upload by Ghost535992, gamebanana.com/mods/83799. Site default CC BY-NC-ND 4.0 is not the author's terms	sound/xmasblock/coolwind2.wav,models/xmasblock/lekstok.mdl,models/xmasblock/sneeuwman.mdl,models/xmasblock/snow_tree.mdl,models/xmasblock/traineau_2.mdl,gfx/env/arcnbk.tga,gfx/env/arcndn.tga,gfx/env/arcnft.tga,gfx/env/arcnlf.tga,gfx/env/arcnrt.tga,gfx/env/arcnup.tga	no
