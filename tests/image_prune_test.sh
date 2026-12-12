@@ -236,6 +236,21 @@ printf '%s\n' 'ghcr.io/kevintcoughlin/cs-server:sha-4444444|111111111111' >> "${
 cat > "${STUBS}/podman" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "${PODMAN_LOG}"
+if [[ "$1" == "images" && "$*" == *"--filter digest="* ]]; then
+    # Real podman finds an image by the digest of the index it was pulled
+    # as, although the listing of an untagged image no longer shows it.
+    all="$*"
+    digest="${all#*--filter digest=}"
+    digest="${digest%% *}"
+    if [[ "${STUB_FAIL:-}" == "digest" ]]; then
+        printf 'Error: stub digest lookup failure\n' >&2
+        exit 125
+    fi
+    if [[ -f "${INDEX_DIGESTS:-}" ]]; then
+        awk -v d="${digest}" '$1 == d { print $2 }' "${INDEX_DIGESTS}"
+    fi
+    exit 0
+fi
 if [[ "$1" == "images" ]]; then
     if [[ "${STUB_FAIL:-}" == "images" ]]; then
         # Half a listing, then an error: the plan must not be built from it.
@@ -302,6 +317,7 @@ run_prune() {
     output=$(env -i PATH="${STUBS}:/usr/bin:/bin" HOME="${HOME_DIR}" \
         PODMAN_LOG="${WORK}/podman.log" RMI_LOG="${WORK}/rmi.log" \
         IMAGES_JSON="${IMAGES_FILE}" TWO_NAME_IDS="${WORK}/two-name-ids" \
+        INDEX_DIGESTS="${WORK}/index-digests" \
         STUB_FAIL="${STUB_FAIL:-}" \
         PS_ALL="${PS_ALL_FILE}" PS_RUNNING="${PS_RUNNING_FILE}" \
         CS_QUADLET_DIR="${QUAD}" CS_PRUNE_CONFIG_DIRS="" \
@@ -398,6 +414,13 @@ for broken in images ps; do
     assert_not_contains "a failing podman ${broken} prunes nothing" "$(cat "${WORK}/podman.log")" "prune"
     assert_not_contains "a failing podman ${broken} removes nothing" "$(cat "${WORK}/podman.log")" "rmi"
 done
+# So must a failing lookup of a pinned digest: without it an untagged image
+# cannot be matched to the unit or rollback file that pins it.
+STUB_FAIL="digest" run_prune
+[[ "${status}" -ne 0 ]] || fail "a failing digest lookup should fail the run: ${output}"
+assert_contains "a failing digest lookup is named" "${output}" "error: podman images --filter digest="
+assert_not_contains "a failing digest lookup prunes nothing" "$(cat "${WORK}/podman.log")" "prune"
+assert_not_contains "a failing digest lookup removes nothing" "$(cat "${WORK}/podman.log")" "rmi"
 # One refused removal fails the unit; the other removals still happen.
 STUB_FAIL="rmi:sha256:cccccccccccc$(printf '0%.0s' {1..52})" run_prune
 [[ "${status}" -ne 0 ]] || fail "a refused rmi should fail the run: ${output}"
@@ -566,8 +589,13 @@ assert_not_contains "rows prune keeps the digest pin" "$(cat "${WORK}/rmi.log")"
 
 # A stopped unit still pins the untagged build 1111 by digest. Quadlet
 # containers are removed on stop, so the unit file is the only thing naming it.
-printf '[Container]\nImage=ghcr.io/kevintcoughlin/cs-server:sha-1111111@sha256:%sd\n' \
+# The pin holds the digest of the index (…e here). The listing of an untagged
+# image has only the platform manifest's digest (…d), so the two never match;
+# podman's digest filter is what connects them.
+printf '[Container]\nImage=ghcr.io/kevintcoughlin/cs-server:sha-1111111@sha256:%se\n' \
     "$(printf '1%.0s' {1..63})" > "${QUAD}/held.container"
+printf 'sha256:%se sha256:%s\n' "$(printf '1%.0s' {1..63})" "$(printf '1%.0s' {1..64})" \
+    > "${WORK}/index-digests"
 run_prune --dry-run
 [[ "${status}" -eq 0 ]] || fail "pinned untagged dry-run: ${output}"
 assert_contains "a pinned untagged image is kept" "${output}" "keep sha256:111111111111"
@@ -592,8 +620,10 @@ assert_eq "an untagged image is never untagged" "1" "$(grep -c '^untag ' "${WORK
 # only cs-server-update's rollback file names the one it replaced.
 rm "${QUAD}/held.container"
 mkdir -p "${WORK}/update-state/http"
-printf 'ghcr.io/kevintcoughlin/cs-server:sha-c3c3c3c@sha256:%scd\n' \
+printf 'ghcr.io/kevintcoughlin/cs-server:sha-c3c3c3c@sha256:%sce\n' \
     "$(printf 'c3%.0s' {1..31})" > "${WORK}/update-state/scoutzknivez.image"
+printf 'sha256:%sce sha256:%s\n' "$(printf 'c3%.0s' {1..31})" "$(printf 'c3%.0s' {1..32})" \
+    > "${WORK}/index-digests"
 # A cached API body is not a rollback file, whatever it mentions.
 printf '{"sha": "sha256:%sd"}\n' "$(printf '2%.0s' {1..63})" > "${WORK}/update-state/http/commit.body"
 run_prune --dry-run

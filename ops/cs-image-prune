@@ -164,6 +164,29 @@ collect_rollback() {
     done
 }
 
+# A pin made from a tag (repo:sha-<7>@digest, as cs-server-update writes it)
+# holds the digest the tag pointed at. The published image is an index (two
+# platforms plus attestations), so that is the digest of the index.
+# `podman images` shows the index digest only in RepoDigests, which is empty
+# once the image has no name; what is left is the digest of the platform's
+# own manifest. An untagged image can therefore not be matched to its pin
+# from the listing. The digest filter still finds it: the Ids it returns are
+# added to the file, where the plan matches them like Image=<Id>.
+add_ids_for_digests() {
+    local file="$1" digest="" ids=""
+    local -a digests=()
+    mapfile -t digests < <(grep -o 'sha256:[0-9a-f]\{64\}' "${file}" | sort -u || true)
+    for digest in "${digests[@]}"; do
+        if ! ids=$("${RUNTIME}" images --no-trunc --filter "digest=${digest}" --format '{{.ID}}'); then
+            log "error: podman images --filter digest=${digest} failed"
+            exit 1
+        fi
+        if [[ -n "${ids}" ]]; then
+            printf '\n%s\n' "${ids}" >> "${file}"
+        fi
+    done
+}
+
 plan_prune() {
     python3 - "${images_file}" "${ps_file}" "${config_file}" "${NOW}" "${UNTIL_HOURS}" "${rollback_file}" <<'PY'
 import json
@@ -745,6 +768,8 @@ main() {
     NOW="${now}"
     collect_config
     collect_rollback
+    add_ids_for_digests "${config_file}"
+    add_ids_for_digests "${rollback_file}"
     if ! "${RUNTIME}" images --format json > "${images_file}"; then
         log "error: podman images failed"
         exit 1
