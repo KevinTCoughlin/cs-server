@@ -410,13 +410,28 @@ def normalize(raw):
     return image
 
 
+# `podman images --format json` prints an image once per tag, each row with
+# the same Id. Fold those rows into one image so it is planned once.
 images = []
+by_id = {}
 for raw in load_json(images_path):
     if not isinstance(raw, dict):
         continue
     image = normalize(raw)
-    if image is not None:
+    if image is None:
+        continue
+    first = by_id.get(image["id"])
+    if first is None:
+        by_id[image["id"]] = image
         images.append(image)
+        continue
+    for key in ("tags", "digests"):
+        first[key].extend(item for item in image[key] if item not in first[key])
+    first["dangling"] = not first["tags"]
+    first["local"] = first["local"] or image["local"]
+    if first["created"] is None:
+        first["created"] = image["created"]
+    first["size"] = max(first["size"], image["size"])
 
 ps_rows = load_ps(ps_path)
 config_text = open(config_path, encoding="utf-8", errors="replace").read()

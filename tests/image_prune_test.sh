@@ -265,6 +265,10 @@ exit 1
 EOF
 chmod +x "${STUBS}/podman"
 
+IMAGES_FILE="${WORK}/images.json"
+PS_ALL_FILE="${WORK}/ps-all.txt"
+PS_RUNNING_FILE="${WORK}/ps-running.txt"
+
 run_prune() {
     local -a extra=("$@")
     : > "${WORK}/podman.log"
@@ -272,8 +276,8 @@ run_prune() {
     set +e
     output=$(env -i PATH="${STUBS}:/usr/bin:/bin" HOME="${HOME_DIR}" \
         PODMAN_LOG="${WORK}/podman.log" RMI_LOG="${WORK}/rmi.log" \
-        IMAGES_JSON="${WORK}/images.json" \
-        PS_ALL="${WORK}/ps-all.txt" PS_RUNNING="${WORK}/ps-running.txt" \
+        IMAGES_JSON="${IMAGES_FILE}" \
+        PS_ALL="${PS_ALL_FILE}" PS_RUNNING="${PS_RUNNING_FILE}" \
         CS_QUADLET_DIR="${QUAD}" CS_PRUNE_CONFIG_DIRS="" \
         CS_PRUNE_NOW="${NOW}" CS_MAINTENANCE_LOCK="${LOCK}" \
         CS_PRUNE_UNTIL_HOURS="${CS_PRUNE_UNTIL_HOURS:-336}" \
@@ -357,6 +361,80 @@ assert_not_contains "rmi keeps the digest pin" "${rmi_log}" "sha256:999999999998
 assert_not_contains "rmi keeps the drop-in" "${rmi_log}" "sha256:888888888888"
 assert_not_contains "rmi keeps the young sha tag" "${rmi_log}" "sha256:eeeeeeeeeeee"
 assert_not_contains "rmi keeps the newest extra release" "${rmi_log}" "sha256:abcdabcdabcd"
+
+# The listing real podman prints (5.4 and 6.2): a bare hex Id, no RepoTags,
+# every name in Names, and one row per tag for an image with two tags.
+FIRST_IMAGES="${IMAGES_FILE}"
+FIRST_PS_ALL="${PS_ALL_FILE}"
+FIRST_QUAD="${QUAD}"
+IMAGES_FILE="${WORK}/rows.json"
+PS_ALL_FILE="${WORK}/rows-ps.txt"
+QUAD="${WORK}/rows-quadlet"
+mkdir -p "${QUAD}"
+python3 - "${IMAGES_FILE}" "${NOW}" "${DAY}" "${GIB}" <<'PY'
+import json
+import sys
+
+path, now_s, day_s, gib_s = sys.argv[1:5]
+now, day, gib = int(now_s), int(day_s), int(gib_s)
+repo = "ghcr.io/kevintcoughlin/cs-server"
+
+
+def rows(char, names, age_days):
+    digest = "sha256:" + char * 63 + "d"
+    base = {
+        "Id": char * 64,
+        "ParentId": "",
+        "RepoDigests": sorted({n.split("@")[0].rsplit(":", 1)[0] + "@" + digest for n in names}),
+        "Size": gib,
+        "Containers": 0,
+        "Digest": digest,
+        "Created": now - age_days * day,
+        "CreatedAt": "",
+    }
+    if not names:
+        return [dict(base, Dangling=True, Repository="<none>", Tag="<none>")]
+    base["Names"] = names
+    tagged = [n for n in names if "@" not in n]
+    if not tagged:
+        return [dict(base, Repository=names[0].split("@")[0], Tag="<none>")]
+    out = []
+    for name in tagged:
+        name_repo, tag = name.rsplit(":", 1)
+        out.append(dict(base, Repository=name_repo, Tag=tag))
+    return out
+
+
+listing = []
+listing += rows("a", [repo + ":1.6.0"], 5)
+listing += rows("b", [repo + ":1.5.0"], 30)
+listing += rows("c", [repo + ":latest", repo + ":1.4.0"], 60)
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(listing, fh, indent=4)
+PY
+printf '%s\n' 'ghcr.io/kevintcoughlin/cs-server:1.6.0|aaaaaaaaaaaa' > "${PS_ALL_FILE}"
+
+run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "rows dry-run: ${output}"
+assert_eq "an image with two tags is planned once" "1" \
+    "$(grep -c 'would remove .*cs-server:1.4.0' <<< "${output}")"
+assert_contains "an image with two tags names both" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server:latest, ghcr.io/kevintcoughlin/cs-server:1.4.0 (sha256:cccccccccccc"
+assert_contains "an image with two tags is counted once" "${output}" "would free 1.00 GiB"
+assert_contains "rows keep the running release" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:1.6.0 (container)"
+assert_contains "rows keep the previous release" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:1.5.0 (newest previous release)"
+
+run_prune
+[[ "${status}" -eq 0 ]] || fail "rows prune: ${output}"
+assert_eq "an image with two tags is deleted once" "1" \
+    "$(grep -c '^rmi -- sha256:cccccccccccc' "${WORK}/rmi.log")"
+assert_contains "rows prune counts the image once" "${output}" "freed 1.00 GiB"
+
+IMAGES_FILE="${FIRST_IMAGES}"
+PS_ALL_FILE="${FIRST_PS_ALL}"
+QUAD="${FIRST_QUAD}"
 
 exec 8>>"${LOCK}"
 /usr/bin/flock -n 8
