@@ -428,6 +428,13 @@ listing += rows("f", [], 20)
 # Named only by unit files that are reached through a symlink.
 listing += rows("3", ["ghcr.io/example/sidecar:2"], 40)
 listing += rows("4", ["ghcr.io/example/proxy:1"], 40)
+# Named by a unit with no tag, by a Docker Hub short name, and by a short Id.
+listing += rows("5", ["ghcr.io/example/fastdl:latest"], 40)
+listing += rows("6", ["docker.io/library/caddy:2"], 40)
+listing += rows("7", ["docker.io/library/nginx:latest"], 40)
+listing += rows("8", ["quay.io/example/tool:1"], 40)
+# Not named: the units use another tag and another build of this repository.
+listing += rows("9", ["ghcr.io/example/other:latest"], 40)
 listing += rows("1", [], 3)
 listing += rows("2", [], 3)
 with open(path, "w", encoding="utf-8") as fh:
@@ -443,6 +450,13 @@ printf '[Container]\nImage=ghcr.io/example/sidecar:2\n' > "${WORK}/units-elsewhe
 printf '[Container]\nImage=ghcr.io/example/proxy:1\n' > "${WORK}/units-elsewhere/more/proxy.container"
 ln -s "${WORK}/units-elsewhere/sidecar.container" "${QUAD}/sidecar.container"
 ln -s "${WORK}/units-elsewhere/more" "${QUAD}/more"
+printf '[Container]\nImage=ghcr.io/example/fastdl\n' > "${QUAD}/fastdl.container"
+printf '[Container]\nImage=caddy:2\n' > "${QUAD}/caddy.container"
+printf '[Container]\nImage=nginx\n' > "${QUAD}/nginx.container"
+printf '[Container]\nImage=888888888888\n' > "${QUAD}/tool.container"
+printf '[Container]\nImage=ghcr.io/example/other:2\n' > "${QUAD}/other.container"
+printf '[Container]\nImage=ghcr.io/example/other@sha256:%s\n' \
+    "$(printf '0%.0s' {1..64})" > "${QUAD}/other-pinned.container"
 
 run_prune --dry-run
 [[ "${status}" -eq 0 ]] || fail "rows dry-run: ${output}"
@@ -450,11 +464,21 @@ assert_contains "a symlinked unit file still names its image" "${output}" \
     "keep ghcr.io/example/sidecar:2 (quadlet)"
 assert_contains "a symlinked unit directory still names its image" "${output}" \
     "keep ghcr.io/example/proxy:1 (quadlet)"
+assert_contains "Image= with no tag names :latest" "${output}" \
+    "keep ghcr.io/example/fastdl:latest (quadlet)"
+assert_contains "a Docker Hub short name names the stored image" "${output}" \
+    "keep docker.io/library/caddy:2 (quadlet)"
+assert_contains "a Docker Hub short name with no tag names :latest" "${output}" \
+    "keep docker.io/library/nginx:latest (quadlet)"
+assert_contains "Image= with a short Id names the image" "${output}" \
+    "keep quay.io/example/tool:1 (quadlet)"
+assert_contains "another tag or another digest does not name :latest" "${output}" \
+    "would remove ghcr.io/example/other:latest"
 assert_eq "an image with two tags is planned once" "1" \
     "$(grep -c 'would remove .*cs-server:1.4.0' <<< "${output}")"
 assert_contains "an image with two tags names both" "${output}" \
     "would remove ghcr.io/kevintcoughlin/cs-server:latest, ghcr.io/kevintcoughlin/cs-server:1.4.0 (sha256:cccccccccccc"
-assert_contains "an image with two tags is counted once" "${output}" "would free 4.00 GiB"
+assert_contains "an image with two tags is counted once" "${output}" "would free 5.00 GiB"
 assert_contains "an untagged image a container uses is kept" "${output}" \
     "keep sha256:ffffffffffff"
 assert_not_contains "an untagged image a container uses is not reported as removed" "${output}" \
@@ -483,7 +507,7 @@ assert_not_contains "rmi is never forced" "$(cat "${WORK}/podman.log")" "rmi -f"
 assert_not_contains "rmi is never forced (long flag)" "$(cat "${WORK}/podman.log")" "--force"
 assert_eq "an image with two tags is deleted once" "1" \
     "$(grep -c '^rmi -- sha256:cccccccccccc' "${WORK}/rmi.log")"
-assert_contains "rows prune counts the image once" "${output}" "freed 4.00 GiB"
+assert_contains "rows prune counts the image once" "${output}" "freed 5.00 GiB"
 assert_not_contains "rows prune does not claim the image a container uses" "${output}" \
     "removed dangling sha256:ffffffffffff"
 assert_not_contains "rows prune keeps the digest pin" "$(cat "${WORK}/rmi.log")" "sha256:eeeeeeeeeeee"
@@ -499,7 +523,7 @@ assert_contains "the pin is the reason" "${output}" "1111 (quadlet)"
 assert_contains "the blanket prune is named as skipped" "${output}" "not running podman image prune -f"
 assert_not_contains "the blanket prune is not planned" "${output}" "would run: podman image prune -f"
 assert_contains "another untagged image still goes" "${output}" "would remove untagged (sha256:222222222222"
-assert_contains "the pinned image is not counted" "${output}" "would free 3.00 GiB"
+assert_contains "the pinned image is not counted" "${output}" "would free 4.00 GiB"
 run_prune
 [[ "${status}" -eq 0 ]] || fail "pinned untagged prune: ${output}"
 assert_eq "podman image prune is not run over a pinned untagged image" "0" \

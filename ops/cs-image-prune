@@ -351,7 +351,9 @@ def contains_token(text, token):
         start = index + 1
 
 
-def contains_ref(text, ref):
+# bare: ref is a repository with no tag. A following @ is then a digest pin
+# for one build, which does not name repo:latest.
+def contains_ref(text, ref, bare=False):
     start = 0
     while True:
         index = text.find(ref, start)
@@ -362,6 +364,8 @@ def contains_ref(text, ref):
         before_ok = before == "" or before in " \t\r\n\"'="
         after_ok = after == "" or after in " \t\r\n\"'@"
         if after and (after.isalnum() or after in "._-"):
+            after_ok = False
+        if bare and after == "@":
             after_ok = False
         if before_ok and after_ok:
             return True
@@ -396,18 +400,37 @@ def ps_uses(image, rows):
     return False
 
 
-def config_uses(image, text, lowered):
+# The ways a unit file can spell a stored repository. Podman stores a Docker
+# Hub name in full (docker.io/library/caddy); a unit may say caddy,
+# library/caddy or docker.io/caddy.
+def spellings(repo):
+    hub = "docker.io/"
+    official = hub + "library/"
+    if repo.startswith(official):
+        short = repo[len(official) :]
+        return [repo, short, "library/" + short, hub + short]
+    if repo.startswith(hub):
+        return [repo, repo[len(hub) :]]
+    return [repo]
+
+
+def config_uses(image, text, lowered, hex_tokens):
     if not text:
         return False
+    # Image=<Id>, full or shortened to 12 or more characters.
     hex_id = strip_sha(image["id"])
-    if len(hex_id) >= 64 and contains_token(lowered, hex_id):
+    if len(hex_id) >= 12 and any(hex_id.startswith(token) for token in hex_tokens):
         return True
     for digest in image["digests"]:
         if contains_token(lowered, digest):
             return True
     for repo, tag in image["tags"]:
-        if contains_ref(text, f"{repo}:{tag}"):
-            return True
+        for spelled in spellings(repo):
+            if contains_ref(text, f"{spelled}:{tag}"):
+                return True
+            # Image=repo with no tag means repo:latest.
+            if tag == "latest" and contains_ref(text, spelled, bare=True):
+                return True
     return False
 
 
@@ -460,11 +483,12 @@ for raw in load_json(images_path):
 ps_rows = load_ps(ps_path)
 config_text = open(config_path, encoding="utf-8", errors="replace").read()
 config_lower = config_text.lower()
+config_hex = set(re.findall(r"(?<![0-9a-z])[0-9a-f]{12,64}(?![0-9a-z])", config_lower))
 
 for image in images:
     if ps_uses(image, ps_rows):
         image["use"] = "container"
-    elif config_uses(image, config_text, config_lower):
+    elif config_uses(image, config_text, config_lower, config_hex):
         image["use"] = "quadlet"
 
 # `podman image prune -f` would delete an untagged image that only a config
