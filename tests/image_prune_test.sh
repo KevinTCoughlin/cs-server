@@ -476,6 +476,30 @@ assert_not_contains "rows prune does not claim the image a container uses" "${ou
     "removed dangling sha256:ffffffffffff"
 assert_not_contains "rows prune keeps the digest pin" "$(cat "${WORK}/rmi.log")" "sha256:eeeeeeeeeeee"
 
+# A stopped unit still pins the untagged build 1111 by digest. Quadlet
+# containers are removed on stop, so the unit file is the only thing naming it.
+printf '[Container]\nImage=ghcr.io/kevintcoughlin/cs-server:sha-1111111@sha256:%sd\n' \
+    "$(printf '1%.0s' {1..63})" > "${QUAD}/held.container"
+run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "pinned untagged dry-run: ${output}"
+assert_contains "a pinned untagged image is kept" "${output}" "keep sha256:111111111111"
+assert_contains "the pin is the reason" "${output}" "1111 (quadlet)"
+assert_contains "the blanket prune is named as skipped" "${output}" "not running podman image prune -f"
+assert_not_contains "the blanket prune is not planned" "${output}" "would run: podman image prune -f"
+assert_contains "another untagged image still goes" "${output}" "would remove untagged (sha256:222222222222"
+assert_contains "the pinned image is not counted" "${output}" "would free 3.00 GiB"
+run_prune
+[[ "${status}" -eq 0 ]] || fail "pinned untagged prune: ${output}"
+assert_eq "podman image prune is not run over a pinned untagged image" "0" \
+    "$(grep -c '^image prune' "${WORK}/podman.log" || true)"
+assert_contains "the other untagged image is removed by Id" "$(cat "${WORK}/rmi.log")" \
+    "rmi -- sha256:222222222222"
+assert_not_contains "the pinned untagged image is not removed" "$(cat "${WORK}/rmi.log")" \
+    "sha256:111111111111"
+assert_not_contains "the in-use untagged image is not removed" "$(cat "${WORK}/rmi.log")" \
+    "sha256:ffffffffffff"
+assert_eq "an untagged image is never untagged" "1" "$(grep -c '^untag ' "${WORK}/podman.log")"
+
 IMAGES_FILE="${FIRST_IMAGES}"
 PS_ALL_FILE="${FIRST_PS_ALL}"
 QUAD="${FIRST_QUAD}"

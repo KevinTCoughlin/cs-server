@@ -7,7 +7,11 @@
 # Dangling images and leftover build layers always go (`podman image prune -f`,
 # no age filter). Podman leaves an untagged image alone while a container
 # uses it (a server still on the build that :main has moved past); the log
-# says keep for that one. A tagged image is removed only when every guard holds:
+# says keep for that one. When a config file names an untagged image by digest
+# or Id and no container holds it (a stopped unit pinned to the build :main
+# has moved past), `podman image prune -f` is not run, because it cannot
+# spare one image: that image stays and the other untagged images are removed
+# by Id. A tagged image is removed only when every guard holds:
 #   - no container, running or stopped, uses it
 #   - no Quadlet or other container config file names it
 #   - it is not a localhost/* build (those cannot be pulled again)
@@ -42,7 +46,9 @@ usage() {
 Usage:
   cs-image-prune [--dry-run]
 
-podman image prune -f runs every time (dangling images and build layers).
+podman image prune -f runs every time (dangling images and build layers),
+unless a config file names an untagged image that no container holds; then
+that image stays and the other untagged images are removed by Id.
 A tagged image is removed only when nothing uses it, it is not a localhost/
 build, it is older than ${UNTIL_HOURS}h, and it is not the newest previous
 X.Y.Z tag of its repository.
@@ -457,10 +463,15 @@ config_lower = config_text.lower()
 for image in images:
     if ps_uses(image, ps_rows):
         image["use"] = "container"
-    elif image["dangling"]:
-        continue
     elif config_uses(image, config_text, config_lower):
         image["use"] = "quadlet"
+
+# `podman image prune -f` would delete an untagged image that only a config
+# file names. It has no way to leave one image out, so the plan turns it off
+# and lists the other untagged images for removal by Id.
+pinned_untagged = any(image["dangling"] and image["use"] == "quadlet" for image in images)
+if pinned_untagged:
+    sys.stdout.write("noprune\n")
 
 # repo -> list of (semver tuple, tag, in use)
 by_repo = {}
@@ -515,8 +526,10 @@ for image in images:
     if image["dangling"]:
         # `podman image prune` skips an image a container uses, so do not
         # report that one as removed or count its size.
-        if image["use"] == "container":
-            sys.stdout.write(f"keep\t{image['id']}\tcontainer\n")
+        if image["use"] is not None:
+            sys.stdout.write(f"keep\t{image['id']}\t{image['use']}\n")
+        elif pinned_untagged:
+            sys.stdout.write(f"remove\t{image['id']}\t{image['size']}\tuntagged\n")
         else:
             sys.stdout.write(f"dangling\t{image['id']}\t{image['size']}\n")
         continue
@@ -535,7 +548,9 @@ apply_plan() {
     local dangling_bytes=0 failed=0 freed=0
     local -a rm_id=() rm_size=() rm_refs=() names=()
 
-    if ((DRY)); then
+    if grep -q '^noprune$' "${actions_file}"; then
+        log "not running podman image prune -f: a config file names an untagged image; other untagged images go by Id"
+    elif ((DRY)); then
         log "would run: podman image prune -f"
     else
         log "running: podman image prune -f"
@@ -551,7 +566,7 @@ apply_plan() {
 
     while IFS=$'\t' read -r kind a b c; do
         case "${kind}" in
-            "")
+            "" | noprune)
                 ;;
             dangling)
                 [[ "${b}" =~ ^[0-9]+$ ]] || { log "error: bad dangling size"; exit 1; }
