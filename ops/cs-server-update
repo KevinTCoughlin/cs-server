@@ -10,6 +10,10 @@
 # (org.opencontainers.image.revision) must have green GitHub checks, and the
 # Quadlet is pinned to the arch digest podman stored (Image=repo:sha-<7>@sha256:…).
 # A head commit message containing [skip deploy] or [manual] is not rolled.
+# Every build pulled from :main also gets the local tag repo:sha-<7> (the
+# running build before the pull, the new one after), so the previous build
+# keeps a name when :main moves: it can be started again without the
+# registry, and an image prune does not take it for garbage.
 #
 # update.units may name a different image per unit
 # (ghcr.io/kevintcoughlin/cs-server-movement). Each repository is pulled and
@@ -329,12 +333,38 @@ else:
 PY
 }
 
+# Give a build a local name of its own. :main is the only name a pulled
+# build has, and the next pull moves it. A build with no name cannot be
+# started from repo:sha-<7>@digest without asking the registry again, and to
+# an image prune it is garbage. A tag that cannot be made is logged and does
+# not stop the rollout.
+keep_tag() {
+    if ! podman tag "$1" "$2" >/dev/null 2>&1; then
+        log "warning: could not tag $1 as $2"
+    fi
+}
+
+# Before the pull moves :main: name the builds the unit files pin now. Builds
+# rolled out before this script tagged them have no other name.
+tag_pinned() {
+    local image="$1" file="" line=""
+    for file in "${QUADLET_DIR}"/*.container; do
+        [[ -f "${file}" ]] || continue
+        line=$(sed -n 's/^Image=//p' "${file}" | head -1)
+        [[ "${line}" == "${image}:sha-"* ]] || continue
+        [[ "${line#"${image}:"}" =~ ^sha-[0-9a-f]+@sha256:[0-9a-f]{64}$ ]] || continue
+        podman image exists "${line}" 2>/dev/null || continue
+        keep_tag "${line}" "${line%@*}"
+    done
+}
+
 resolve_main() {
-    local image="$1" ref="${1}:main" cache="" revision="" short=""
+    local image="$1" ref="${1}:main" cache="" revision="" short="" held=""
     if ! command -v podman >/dev/null 2>&1; then
         log "error: podman is required"
         return 1
     fi
+    tag_pinned "${image}"
     log "pulling ${ref}"
     if ! podman pull "${ref}"; then
         log "could not pull ${ref}"
@@ -346,6 +376,16 @@ resolve_main() {
     [[ "${revision}" =~ ^[0-9a-f]{40}$ ]] || { log "image ${ref} has no commit revision"; return 1; }
     short="${revision:0:${SHA_LEN}}"
     TARGET_REF="${image}:sha-${short}"
+    # A rebuild of the same commit has the same sha tag and another digest.
+    # Moving the tag would leave the build that holds it without a name, so
+    # that build gets a tag of its own first.
+    if podman image exists "${TARGET_REF}" 2>/dev/null; then
+        held=$(podman image inspect --format '{{.Digest}}' "${TARGET_REF}" 2>/dev/null || true)
+        if [[ "${held}" =~ ^sha256:[0-9a-f]{64}$ && "${held}" != "${DIGEST}" ]]; then
+            keep_tag "${TARGET_REF}" "${TARGET_REF}-${held:7:12}"
+        fi
+    fi
+    keep_tag "${ref}" "${TARGET_REF}"
     if ! api_get "https://api.github.com/repos/${REPO}/commits/${revision}" "commit-${revision}"; then
         return 1
     fi

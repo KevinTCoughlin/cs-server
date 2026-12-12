@@ -60,10 +60,22 @@ case "$1" in
         fi
         exit 0
         ;;
+    tag)
+        [[ "${FAIL_TAG:-0}" == 1 ]] && exit 1
+        exit 0
+        ;;
     image)
+        if [[ "$2" == exists ]]; then
+            # Only the refs listed in LOCAL_IMAGES are in the local store.
+            grep -qxF -- "$3" "${LOCAL_IMAGES}" 2>/dev/null
+            exit $?
+        fi
         ref=""
         [[ -f "${LAST_PULL}" ]] && ref=$(cat "${LAST_PULL}")
-        if [[ "$*" == *revision* ]]; then
+        if [[ "$*" == *'{{.Digest}}'* && "${*: -1}" == *:sha-* ]]; then
+            # The build that holds a sha tag now.
+            printf '%s\n' "${FAKE_HELD_DIGEST:-${FAKE_DIGEST}}"
+        elif [[ "$*" == *revision* ]]; then
             if [[ "${ref}" == *cs-server-movement* ]]; then
                 printf '%s\n' "${FAKE_REV_MOVEMENT:-${FAKE_REV}}"
             else
@@ -154,6 +166,8 @@ run_update() {
         PLAYER_COUNT="${WORK}/players.n" PLAYER_MODE="${PLAYER_MODE:-ok}" \
         HEALTH_FAIL_PORT="${HEALTH_FAIL_PORT:-}" \
         FAIL_PULL="${FAIL_PULL:-0}" FAIL_PULL_MATCH="${FAIL_PULL_MATCH:-}" \
+        FAIL_TAG="${FAIL_TAG:-0}" FAKE_HELD_DIGEST="${FAKE_HELD_DIGEST:-}" \
+        LOCAL_IMAGES="${WORK}/local-images" \
         CS_QUADLET_DIR="${QUAD}" CS_UPDATE_STATE_DIR="${STATE}" \
         CS_UPDATE_ENV="${WORK}/no-env" CS_UPDATE_UNITS="${WORK}/units" \
         CS_UPDATE_TOKEN_FILE="${WORK}/no-token" \
@@ -413,5 +427,68 @@ while IFS= read -r name; do
     grep -q "^${name}"$'\t' "${ROOT}/maps/manifest.tsv" || fail "${name} is not pinned in maps/manifest.tsv"
 done <<< "${maps}"
 assert_not_contains "movement image leaves nipper maps out" "${maps}" "nipperhouse"
+
+# Every build rolled out from :main keeps a local sha tag. :main is the only
+# name a pulled build has, so without one the previous build has no name once
+# the next is pulled.
+IMG=ghcr.io/kevintcoughlin/cs-server
+line_of() { { grep -n -F -x -- "$1" "${WORK}/podman.log" || true; } | head -1 | cut -d: -f1; }
+pinned_unit() {
+    printf '[Container]\nImage=%s\nContainerName=scoutzknivez\n' "$1" > "${QUAD}/scoutzknivez.container"
+}
+printf 'scoutzknivez 27015\n' > "${WORK}/units"
+printf '{"sha":"%s","commit":{"message":"feat: roll the servers"}}\n' "${REV}" > "${FIX}/commit.json"
+printf '{"check_runs":[{"name":"CI","status":"completed","conclusion":"success"}]}\n' > "${FIX}/checks.json"
+printf '{"state":"success","statuses":[{"state":"success"}]}\n' > "${FIX}/status.json"
+CHANNEL=main PLAYER_MODE=ok FAIL_PULL=0
+
+# The running build is named before the pull moves :main, the new one after.
+pinned_unit "${IMG}:sha-1111111@${OLD}"
+# The new build's sha tag is already there from an earlier run, on this very
+# build: that is not a conflict.
+printf '%s\n%s\n' "${IMG}:sha-1111111@${OLD}" "${IMG}:sha-${SHORT}" > "${WORK}/local-images"
+run_update --dry-run
+[[ "${status}" -eq 0 ]] || fail "sha tags dry-run: ${output}"
+tag_running=$(line_of "tag ${IMG}:sha-1111111@${OLD} ${IMG}:sha-1111111")
+pulled=$(line_of "pull ${IMG}:main")
+tag_new=$(line_of "tag ${IMG}:main ${IMG}:sha-${SHORT}")
+[[ -n "${tag_running}" ]] || fail "the running build was not tagged: $(cat "${WORK}/podman.log")"
+[[ -n "${pulled}" && -n "${tag_new}" ]] || fail "the pulled build was not tagged: $(cat "${WORK}/podman.log")"
+((tag_running < pulled)) || fail "the running build was tagged after the pull moved :main"
+((pulled < tag_new)) || fail "the new build was tagged before it was pulled"
+assert_not_contains "no digest tag without a conflict" "$(cat "${WORK}/podman.log")" "sha-${SHORT}-"
+
+# A pinned build that is not in the local store, and a pin that is not a sha
+# pin, are left alone.
+: > "${WORK}/local-images"
+run_update --dry-run
+assert_not_contains "a build that is not local is not tagged" "$(cat "${WORK}/podman.log")" \
+    "tag ${IMG}:sha-1111111@"
+unit_file
+printf '%s\n' "${IMG}:old@${OLD}" > "${WORK}/local-images"
+run_update --dry-run
+assert_not_contains "a pin that is not a sha pin is not tagged" "$(cat "${WORK}/podman.log")" "tag ${IMG}:old"
+
+# The same commit was rebuilt: same sha tag, another digest. The build that
+# holds the tag gets one of its own before the tag moves.
+HELD="sha256:0123456789ab$(printf 'b%.0s' {1..52})"
+pinned_unit "${IMG}:sha-${SHORT}@${HELD}"
+printf '%s\n%s\n' "${IMG}:sha-${SHORT}@${HELD}" "${IMG}:sha-${SHORT}" > "${WORK}/local-images"
+FAKE_HELD_DIGEST="${HELD}" run_update --dry-run
+[[ "${status}" -eq 0 ]] || fail "rebuilt commit dry-run: ${output}"
+tag_held=$(line_of "tag ${IMG}:sha-${SHORT} ${IMG}:sha-${SHORT}-0123456789ab")
+tag_new=$(line_of "tag ${IMG}:main ${IMG}:sha-${SHORT}")
+[[ -n "${tag_held}" ]] || fail "the older build of the commit was left without a name: $(cat "${WORK}/podman.log")"
+[[ -n "${tag_new}" ]] || fail "the rebuilt image was not tagged: $(cat "${WORK}/podman.log")"
+((tag_held < tag_new)) || fail "the sha tag moved before the older build got its own"
+
+# A tag that cannot be made is a warning, not a reason to skip the rollout.
+unit_file
+: > "${WORK}/local-images"
+FAIL_TAG=1 run_update --dry-run
+[[ "${status}" -eq 0 ]] || fail "a failed tag should not fail the run: ${output}"
+assert_contains "a failed tag is logged" "${output}" "warning: could not tag ${IMG}:main as ${IMG}:sha-${SHORT}"
+assert_contains "a failed tag does not stop the rollout" "${output}" "would set"
+rm -f "${WORK}/local-images"
 
 printf 'update tests passed\n'
