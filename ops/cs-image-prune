@@ -528,6 +528,12 @@ for repo, rows in by_repo.items():
             protected[(repo, tag)] = why
 
 cutoff = now - until_hours * 3600
+if until_hours % 24:
+    young = f"not older than {until_hours}h"
+elif until_hours == 24:
+    young = "not older than 1 day"
+else:
+    young = f"not older than {until_hours // 24} days"
 
 
 def reason(image):
@@ -543,7 +549,7 @@ def reason(image):
     if image["created"] is None:
         return "unknown created time"
     if image["created"] >= cutoff:
-        return "not older than 14 days"
+        return young
     return None
 
 

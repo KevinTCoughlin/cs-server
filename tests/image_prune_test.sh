@@ -373,6 +373,15 @@ assert_not_contains "rmi keeps the drop-in" "${rmi_log}" "sha256:888888888888"
 assert_not_contains "rmi keeps the young sha tag" "${rmi_log}" "sha256:eeeeeeeeeeee"
 assert_not_contains "rmi keeps the newest extra release" "${rmi_log}" "sha256:abcdabcdabcd"
 
+CS_PRUNE_UNTIL_HOURS=72 run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "72h dry-run: ${output}"
+assert_contains "the keep reason names a cutoff in days" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:sha-3333333 (not older than 3 days)"
+CS_PRUNE_UNTIL_HOURS=50 run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "50h dry-run: ${output}"
+assert_contains "the keep reason names a cutoff in hours" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:sha-3333333 (not older than 50h)"
+
 # The listing real podman prints (5.4 and 6.2): a bare hex Id, no RepoTags,
 # every name in Names, and one row per tag for an image with two tags.
 FIRST_IMAGES="${IMAGES_FILE}"
