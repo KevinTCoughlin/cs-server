@@ -4,8 +4,9 @@
 # Sunday 05:30 America/Los_Angeles, inside the morning maintenance window.
 # Persistent=true: a VPS that was off on Sunday still prunes after it boots,
 # because the point of this timer is disk space. RandomizedDelaySec keeps the
-# run off the exact minute. The script holds the maintenance lock, so it
-# waits out a rollout instead of overlapping one.
+# run off the exact minute. The script takes the maintenance lock: it waits
+# up to 10 minutes for a rollout to finish instead of overlapping one, and
+# skips the week if the lock is still held then.
 
 [Unit]
 Description=Weekly prune of unused Podman images

@@ -5,9 +5,20 @@
 # Remove Podman images the game servers no longer need.
 #
 # Dangling images and leftover build layers always go (`podman image prune -f`,
-# no age filter). A tagged image is removed only when every guard holds:
+# no age filter). Podman leaves an untagged image alone while a container
+# uses it (a server still on the build that :main has moved past); the log
+# says keep for that one. When a unit file or a rollback file names an
+# untagged image by digest or Id and no container holds it (a stopped unit
+# pinned to the build :main has moved past, or the build the last rollout
+# replaced), `podman image prune -f` is not run, because it cannot spare one
+# image: that image stays and the other untagged images are removed by Id.
+# A tagged image is removed only when every guard holds:
 #   - no container, running or stopped, uses it
 #   - no Quadlet or other container config file names it
+#   - no cs-server-update rollback file names it (<state dir>/<unit>.image,
+#     the Image= line the last rollout replaced). cs-server-update pulls
+#     :main and never tags the build, so on the main channel the previous
+#     build has no tag at all once the next one is pulled
 #   - it is not a localhost/* build (those cannot be pulled again)
 #   - it was created more than 14 days ago, the same cutoff as
 #     `podman images --filter until=336h` (CS_PRUNE_UNTIL_HOURS)
@@ -22,16 +33,24 @@
 #
 # A real run holds CS_MAINTENANCE_LOCK (or /run/lock/cs-server-maintenance.lock),
 # the same flock as cs-server-update, from before it reads Podman until it
-# exits. A dry run does not take the lock and does not delete.
+# exits. When another job holds the lock it waits up to 10 minutes
+# (CS_PRUNE_LOCK_WAIT seconds) and then skips this run with exit 0. A dry run
+# does not take the lock and does not delete.
+#
+# It prunes the whole Podman store of the user it runs as, not only
+# cs-server images: any registry image that passes the guards above goes.
 set -euo pipefail
 
 DRY=0
 UNTIL_HOURS="${CS_PRUNE_UNTIL_HOURS:-336}"
+LOCK_WAIT="${CS_PRUNE_LOCK_WAIT:-600}"
 QUADLET_DIR="${CS_QUADLET_DIR:-}"
+ROLLBACK_DIR="${CS_UPDATE_STATE_DIR:-}"
 RUNTIME="${CS_RUNTIME:-podman}"
 images_file=""
 ps_file=""
 config_file=""
+rollback_file=""
 actions_file=""
 NOW=""
 
@@ -40,17 +59,24 @@ usage() {
 Usage:
   cs-image-prune [--dry-run]
 
-podman image prune -f runs every time (dangling images and build layers).
-A tagged image is removed only when nothing uses it, it is not a localhost/
+podman image prune -f runs every time (dangling images and build layers),
+unless a unit file or a cs-server-update rollback file names an untagged
+image that no container holds; then that image stays and the other untagged
+images are removed by Id.
+A tagged image is removed only when nothing uses or names it, it is not a localhost/
 build, it is older than ${UNTIL_HOURS}h, and it is not the newest previous
 X.Y.Z tag of its repository.
 
 CS_PRUNE_UNTIL_HOURS   age cutoff in hours (default 336, 14 days)
 CS_PRUNE_NOW           unix time used as "now" (tests)
 CS_QUADLET_DIR         user Quadlet directory
+CS_UPDATE_STATE_DIR    cs-server-update state directory (<unit>.image
+                       rollback files)
 CS_PRUNE_CONFIG_DIRS   extra config directories; set (even empty) to skip
                        /etc/containers/systemd and /usr/share/containers/systemd
 CS_MAINTENANCE_LOCK    shared flock path
+CS_PRUNE_LOCK_WAIT     seconds to wait for a busy lock before skipping the
+                       run (default 600)
 EOF
 }
 
@@ -79,8 +105,12 @@ maintenance_lock() {
     fi
     command -v flock >/dev/null 2>&1 || return 0
     exec 9>>"${path}"
-    if ! flock -n 9; then
-        log "another maintenance job is running; not pruning"
+    flock -n 9 && return 0
+    # A rollout or a restart takes a few minutes. Waiting for it costs
+    # nothing; giving up at once would cost a week of disk space.
+    log "another maintenance job is running; waiting up to ${LOCK_WAIT}s"
+    if ! flock -w "${LOCK_WAIT}" 9; then
+        log "another maintenance job is still running after ${LOCK_WAIT}s; not pruning"
         exit 0
     fi
 }
@@ -89,12 +119,20 @@ validate() {
     if [[ -z "${QUADLET_DIR}" ]]; then
         QUADLET_DIR="${HOME:?HOME is not set}/.config/containers/systemd"
     fi
+    # The same default as STATE_DIR in cs-server-update.
+    if [[ -z "${ROLLBACK_DIR}" ]]; then
+        ROLLBACK_DIR="${XDG_STATE_HOME:-${HOME:?HOME is not set}/.local/state}/cs-server-update"
+    fi
     if [[ "${RUNTIME}" != "podman" ]]; then
         log "error: cs-image-prune only prunes podman images"
         exit 1
     fi
     if [[ ! "${UNTIL_HOURS}" =~ ^[1-9][0-9]*$ ]]; then
         log "error: invalid CS_PRUNE_UNTIL_HOURS: ${UNTIL_HOURS} (expected a positive number of hours)"
+        exit 1
+    fi
+    if [[ ! "${LOCK_WAIT}" =~ ^[0-9]+$ ]]; then
+        log "error: invalid CS_PRUNE_LOCK_WAIT: ${LOCK_WAIT}"
         exit 1
     fi
     if [[ -n "${CS_PRUNE_NOW:-}" && ! "${CS_PRUNE_NOW}" =~ ^[0-9]+$ ]]; then
@@ -120,22 +158,59 @@ collect_config() {
     for dir in "${dirs[@]}"; do
         [[ -d "${dir}" ]] || continue
         # Byte units. `-size -1M` rounds a small file up to 1M and then
-        # matches nothing (findutils size rounding).
+        # matches nothing (findutils size rounding). -L: Quadlet reads unit
+        # files and directories through symlinks, so the scan does too.
         while IFS= read -r -d '' f; do
             printf '\n' >> "${config_file}"
             cat "${f}" >> "${config_file}" || true
-        done < <(find "${dir}" -type f -size -1048577c -print0 2>/dev/null || true)
+        done < <(find -L "${dir}" -type f -size -1048577c -print0 2>/dev/null || true)
+    done
+}
+
+# The Image= line each unit ran before its last rollout. cs-server-update
+# writes one <unit>.image per unit; its http/ cache is not read.
+collect_rollback() {
+    local f=""
+    : > "${rollback_file}"
+    [[ -d "${ROLLBACK_DIR}" ]] || return 0
+    for f in "${ROLLBACK_DIR}"/*.image; do
+        [[ -f "${f}" ]] || continue
+        printf '\n' >> "${rollback_file}"
+        head -c 4096 "${f}" >> "${rollback_file}" || true
+    done
+}
+
+# A pin made from a tag (repo:sha-<7>@digest, as cs-server-update writes it)
+# holds the digest the tag pointed at. The published image is an index (two
+# platforms plus attestations), so that is the digest of the index.
+# `podman images` shows the index digest only in RepoDigests, which is empty
+# once the image has no name; what is left is the digest of the platform's
+# own manifest. An untagged image can therefore not be matched to its pin
+# from the listing. The digest filter still finds it: the Ids it returns are
+# added to the file, where the plan matches them like Image=<Id>.
+add_ids_for_digests() {
+    local file="$1" digest="" ids=""
+    local -a digests=()
+    mapfile -t digests < <(grep -o 'sha256:[0-9a-f]\{64\}' "${file}" | sort -u || true)
+    for digest in "${digests[@]}"; do
+        if ! ids=$("${RUNTIME}" images --no-trunc --filter "digest=${digest}" --format '{{.ID}}'); then
+            log "error: podman images --filter digest=${digest} failed"
+            exit 1
+        fi
+        if [[ -n "${ids}" ]]; then
+            printf '\n%s\n' "${ids}" >> "${file}"
+        fi
     done
 }
 
 plan_prune() {
-    python3 - "${images_file}" "${ps_file}" "${config_file}" "${NOW}" "${UNTIL_HOURS}" <<'PY'
+    python3 - "${images_file}" "${ps_file}" "${config_file}" "${NOW}" "${UNTIL_HOURS}" "${rollback_file}" <<'PY'
 import json
 import re
 import sys
 from datetime import datetime, timezone
 
-images_path, ps_path, config_path, now_s, until_s = sys.argv[1:6]
+images_path, ps_path, config_path, now_s, until_s, rollback_path = sys.argv[1:7]
 now = int(now_s)
 until_hours = int(until_s)
 
@@ -245,32 +320,41 @@ def norm_id(value):
 
 
 def split_ref(ref):
-    ref = ref.split("@", 1)[0]
-    slash = ref.rfind("/")
-    colon = ref.rfind(":")
+    """Repository, tag and digest of a name. An absent part is ""."""
+    name, _sep, digest = ref.partition("@")
+    slash = name.rfind("/")
+    colon = name.rfind(":")
     if colon > slash:
-        return ref[:colon], ref[colon + 1 :]
-    return ref, "latest"
+        return name[:colon], name[colon + 1 :], digest
+    return name, "", digest
 
 
-def usable_tags(image):
+# One (name, repository, tag) per stored name. An image pulled by digest is
+# stored as repo@sha256:...; it has no tag, so its tag here is "". It is not
+# repo:latest.
+def stored_names(image):
     raw = image.get("RepoTags")
     if raw is None:
         raw = image.get("Names") or []
-    tags = []
+    names = []
     for item in as_list(raw):
         if item in ("<none>:<none>", "<none>") or item.endswith(":<none>") or item.startswith("<none>:"):
             continue
-        repo, tag = split_ref(item)
-        if not repo or repo == "<none>" or not tag or tag == "<none>":
+        repo, tag, digest = split_ref(item)
+        if not repo or repo == "<none>" or tag == "<none>":
             continue
-        tags.append((repo, tag))
-    if not tags:
+        if tag:
+            names.append((f"{repo}:{tag}", repo, tag))
+        elif digest:
+            names.append((item, repo, ""))
+        else:
+            names.append((f"{repo}:latest", repo, "latest"))
+    if not names:
         repo = image.get("Repository") or ""
         tag = image.get("Tag") or ""
         if repo and repo != "<none>" and tag and tag != "<none>":
-            tags.append((repo, tag))
-    return tags
+            names.append((f"{repo}:{tag}", repo, tag))
+    return names
 
 
 def digests_of(image):
@@ -333,7 +417,9 @@ def contains_token(text, token):
         start = index + 1
 
 
-def contains_ref(text, ref):
+# bare: ref is a repository with no tag. A following @ is then a digest pin
+# for one build, which does not name repo:latest.
+def contains_ref(text, ref, bare=False):
     start = 0
     while True:
         index = text.find(ref, start)
@@ -344,6 +430,8 @@ def contains_ref(text, ref):
         before_ok = before == "" or before in " \t\r\n\"'="
         after_ok = after == "" or after in " \t\r\n\"'@"
         if after and (after.isalnum() or after in "._-"):
+            after_ok = False
+        if bare and after == "@":
             after_ok = False
         if before_ok and after_ok:
             return True
@@ -365,7 +453,7 @@ def load_ps(path):
 
 
 def ps_uses(image, rows):
-    refs = [f"{repo}:{tag}" for repo, tag in image["tags"]]
+    refs = image["names"]
     for name, image_id in rows:
         if ids_match(image["id"], image_id) or ids_match(image["id"], name):
             return True
@@ -378,31 +466,57 @@ def ps_uses(image, rows):
     return False
 
 
-def config_uses(image, text, lowered):
+# The ways a unit file can spell a stored repository. Podman stores a Docker
+# Hub name in full (docker.io/library/caddy); a unit may say caddy,
+# library/caddy or docker.io/caddy.
+def spellings(repo):
+    hub = "docker.io/"
+    official = hub + "library/"
+    if repo.startswith(official):
+        short = repo[len(official) :]
+        return [repo, short, "library/" + short, hub + short]
+    if repo.startswith(hub):
+        return [repo, repo[len(hub) :]]
+    return [repo]
+
+
+def config_uses(image, text, lowered, hex_tokens):
     if not text:
         return False
+    # Image=<Id>, full or shortened to 12 or more characters.
     hex_id = strip_sha(image["id"])
-    if len(hex_id) >= 64 and contains_token(lowered, hex_id):
+    if len(hex_id) >= 12 and any(hex_id.startswith(token) for token in hex_tokens):
         return True
     for digest in image["digests"]:
         if contains_token(lowered, digest):
             return True
     for repo, tag in image["tags"]:
-        if contains_ref(text, f"{repo}:{tag}"):
-            return True
+        for spelled in spellings(repo):
+            if contains_ref(text, f"{spelled}:{tag}"):
+                return True
+            # Image=repo with no tag means repo:latest.
+            if tag == "latest" and contains_ref(text, spelled, bare=True):
+                return True
     return False
 
 
 def normalize(raw):
-    tags = usable_tags(raw)
+    stored = stored_names(raw)
+    digests = digests_of(raw)
+    for name, _repo, tag in stored:
+        digest = split_ref(name)[2].lower()
+        if not tag and digest.startswith("sha256:") and digest not in digests:
+            digests.append(digest)
     image = {
         "id": norm_id(raw.get("Id") or raw.get("ID") or ""),
-        "tags": tags,
-        "digests": digests_of(raw),
+        "names": [name for name, _repo, _tag in stored],
+        "tags": [(repo, tag) for _name, repo, tag in stored if tag],
+        "digests": digests,
         "created": created_epoch(raw),
         "size": as_size(raw.get("Size")),
-        "dangling": not tags,
-        "local": any(is_local(repo) for repo, _tag in tags),
+        "containers": as_size(raw.get("Containers")),
+        "dangling": not stored,
+        "local": any(is_local(repo) for _name, repo, _tag in stored),
         "use": None,
     }
     if not image["id"]:
@@ -410,32 +524,64 @@ def normalize(raw):
     return image
 
 
+# `podman images --format json` prints an image once per tag, each row with
+# the same Id. Fold those rows into one image so it is planned once.
 images = []
+by_id = {}
 for raw in load_json(images_path):
     if not isinstance(raw, dict):
         continue
     image = normalize(raw)
-    if image is not None:
+    if image is None:
+        continue
+    first = by_id.get(image["id"])
+    if first is None:
+        by_id[image["id"]] = image
         images.append(image)
+        continue
+    for key in ("names", "tags", "digests"):
+        first[key].extend(item for item in image[key] if item not in first[key])
+    first["dangling"] = not first["names"]
+    first["local"] = first["local"] or image["local"]
+    if first["created"] is None:
+        first["created"] = image["created"]
+    first["size"] = max(first["size"], image["size"])
+    first["containers"] = max(first["containers"], image["containers"])
 
 ps_rows = load_ps(ps_path)
 config_text = open(config_path, encoding="utf-8", errors="replace").read()
 config_lower = config_text.lower()
+config_hex = set(re.findall(r"(?<![0-9a-z])[0-9a-f]{12,64}(?![0-9a-z])", config_lower))
+rollback_text = open(rollback_path, encoding="utf-8", errors="replace").read()
+rollback_lower = rollback_text.lower()
+rollback_hex = set(re.findall(r"(?<![0-9a-z])[0-9a-f]{12,64}(?![0-9a-z])", rollback_lower))
 
+# Containers in the listing counts every container on the image, including a
+# build container that `podman ps -a` does not print. Podman refuses to remove
+# such an image, and `podman image prune` skips it.
 for image in images:
-    if image["dangling"]:
-        continue
-    if ps_uses(image, ps_rows):
+    if ps_uses(image, ps_rows) or image["containers"] > 0:
         image["use"] = "container"
-    elif config_uses(image, config_text, config_lower):
+    elif config_uses(image, config_text, config_lower, config_hex):
         image["use"] = "quadlet"
+    elif config_uses(image, rollback_text, rollback_lower, rollback_hex):
+        image["use"] = "rollback"
+
+# `podman image prune -f` would delete an untagged image that only a unit
+# file or a rollback file names. It has no way to leave one image out, so the
+# plan turns it off and lists the other untagged images for removal by Id.
+pinned_untagged = any(
+    image["dangling"] and image["use"] in ("quadlet", "rollback") for image in images
+)
+if pinned_untagged:
+    sys.stdout.write("noprune\n")
 
 # repo -> list of (semver tuple, tag, in use)
 by_repo = {}
 for image in images:
     if image["dangling"]:
         continue
-    in_use = image["use"] is not None
+    in_use = image["use"] in ("container", "quadlet")
     for repo, tag in image["tags"]:
         key = semver_key(tag)
         if key is None:
@@ -460,6 +606,12 @@ for repo, rows in by_repo.items():
             protected[(repo, tag)] = why
 
 cutoff = now - until_hours * 3600
+if until_hours % 24:
+    young = f"not older than {until_hours}h"
+elif until_hours == 24:
+    young = "not older than 1 day"
+else:
+    young = f"not older than {until_hours // 24} days"
 
 
 def reason(image):
@@ -469,26 +621,35 @@ def reason(image):
         return "container"
     if image["use"] == "quadlet":
         return "quadlet"
+    if image["use"] == "rollback":
+        return "rollback"
     for repo, tag in image["tags"]:
         if (repo, tag) in protected:
             return protected[(repo, tag)]
     if image["created"] is None:
         return "unknown created time"
     if image["created"] >= cutoff:
-        return "not older than 14 days"
+        return young
     return None
 
 
 for image in images:
     if image["dangling"]:
-        sys.stdout.write(f"dangling\t{image['id']}\t{image['size']}\n")
+        # `podman image prune` skips an image a container uses, so do not
+        # report that one as removed or count its size.
+        if image["use"] is not None:
+            sys.stdout.write(f"keep\t{image['id']}\t{image['use']}\n")
+        elif pinned_untagged:
+            sys.stdout.write(f"remove\t{image['id']}\t{image['size']}\tuntagged\n")
+        else:
+            sys.stdout.write(f"dangling\t{image['id']}\t{image['size']}\n")
         continue
     why = reason(image)
     if why is not None:
-        for repo, tag in image["tags"]:
-            sys.stdout.write(f"keep\t{repo}:{tag}\t{why}\n")
+        for name in image["names"]:
+            sys.stdout.write(f"keep\t{name}\t{why}\n")
         continue
-    refs = ",".join(f"{repo}:{tag}" for repo, tag in image["tags"])
+    refs = ",".join(image["names"])
     sys.stdout.write(f"remove\t{image['id']}\t{image['size']}\t{refs}\n")
 PY
 }
@@ -496,9 +657,11 @@ PY
 apply_plan() {
     local kind="" a="" b="" c="" pretty="" out="" id="" size="" refs=""
     local dangling_bytes=0 failed=0 freed=0
-    local -a rm_id=() rm_size=() rm_refs=()
+    local -a rm_id=() rm_size=() rm_refs=() names=()
 
-    if ((DRY)); then
+    if grep -q '^noprune$' "${actions_file}"; then
+        log "not running podman image prune -f: a unit file or a rollback file names an untagged image; other untagged images go by Id"
+    elif ((DRY)); then
         log "would run: podman image prune -f"
     else
         log "running: podman image prune -f"
@@ -514,7 +677,7 @@ apply_plan() {
 
     while IFS=$'\t' read -r kind a b c; do
         case "${kind}" in
-            "")
+            "" | noprune)
                 ;;
             dangling)
                 [[ "${b}" =~ ^[0-9]+$ ]] || { log "error: bad dangling size"; exit 1; }
@@ -562,6 +725,20 @@ apply_plan() {
             freed=$((freed + size))
             continue
         fi
+        # podman rmi refuses an Id that still has two names ("unable to
+        # delete image ... with more than one tag: please force removal").
+        # Take the extra names off this Id first, then remove it by Id.
+        # Never --force: that also removes containers. untag always gets at
+        # least one name here; with none it would strip every name.
+        IFS=',' read -r -a names <<< "${refs}"
+        if ((${#names[@]} > 1)); then
+            if ! out=$("${RUNTIME}" untag -- "${id}" "${names[@]:1}" 2>&1); then
+                log "error: could not untag ${pretty} (${id})"
+                printf '%s\n' "${out}"
+                failed=1
+                continue
+            fi
+        fi
         if out=$("${RUNTIME}" rmi -- "${id}" 2>&1); then
             log "removed ${pretty} (${id}, $(format_bytes "${size}"))"
             freed=$((freed + size))
@@ -602,9 +779,13 @@ main() {
     images_file="${work}/images.json"
     ps_file="${work}/ps.txt"
     config_file="${work}/config.txt"
+    rollback_file="${work}/rollback.txt"
     actions_file="${work}/actions.tsv"
     NOW="${now}"
     collect_config
+    collect_rollback
+    add_ids_for_digests "${config_file}"
+    add_ids_for_digests "${rollback_file}"
     if ! "${RUNTIME}" images --format json > "${images_file}"; then
         log "error: podman images failed"
         exit 1

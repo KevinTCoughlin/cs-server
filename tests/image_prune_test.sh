@@ -236,11 +236,36 @@ printf '%s\n' 'ghcr.io/kevintcoughlin/cs-server:sha-4444444|111111111111' >> "${
 cat > "${STUBS}/podman" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "${PODMAN_LOG}"
+if [[ "$1" == "images" && "$*" == *"--filter digest="* ]]; then
+    # Real podman finds an image by the digest of the index it was pulled
+    # as, although the listing of an untagged image no longer shows it.
+    all="$*"
+    digest="${all#*--filter digest=}"
+    digest="${digest%% *}"
+    if [[ "${STUB_FAIL:-}" == "digest" ]]; then
+        printf 'Error: stub digest lookup failure\n' >&2
+        exit 125
+    fi
+    if [[ -f "${INDEX_DIGESTS:-}" ]]; then
+        awk -v d="${digest}" '$1 == d { print $2 }' "${INDEX_DIGESTS}"
+    fi
+    exit 0
+fi
 if [[ "$1" == "images" ]]; then
+    if [[ "${STUB_FAIL:-}" == "images" ]]; then
+        # Half a listing, then an error: the plan must not be built from it.
+        head -c 200 "${IMAGES_JSON}"
+        printf 'Error: stub images failure\n' >&2
+        exit 125
+    fi
     cat "${IMAGES_JSON}"
     exit 0
 fi
 if [[ "$1" == "ps" ]]; then
+    if [[ "${STUB_FAIL:-}" == "ps" ]]; then
+        printf 'Error: stub ps failure\n' >&2
+        exit 125
+    fi
     if [[ "$*" == *" -a"* || "$*" == *" --all"* ]]; then
         cat "${PS_ALL}"
     else
@@ -256,14 +281,33 @@ if [[ "$1" == "image" && "$2" == "prune" ]]; then
     printf 'Total reclaimed space: 1MB\n'
     exit 0
 fi
+if [[ "$1" == "untag" ]]; then
+    exit 0
+fi
 if [[ "$1" == "rmi" ]]; then
     printf '%s\n' "$*" >> "${RMI_LOG}"
+    # Real podman refuses to remove an Id that still has two names
+    # (containers/common libimage, removeRecursive).
+    id="${*: -1}"
+    if [[ "${STUB_FAIL:-}" == "rmi:${id}" ]]; then
+        printf 'Error: image is in use by a container\n' >&2
+        exit 2
+    fi
+    if grep -qxF "${id}" "${TWO_NAME_IDS}" 2>/dev/null &&
+        ! grep -q "^untag -- ${id} " "${PODMAN_LOG}"; then
+        printf 'Error: unable to delete image "%s" by digest with more than one tag: please force removal\n' "${id}" >&2
+        exit 125
+    fi
     exit 0
 fi
 printf 'unexpected podman: %s\n' "$*" >&2
 exit 1
 EOF
 chmod +x "${STUBS}/podman"
+
+IMAGES_FILE="${WORK}/images.json"
+PS_ALL_FILE="${WORK}/ps-all.txt"
+PS_RUNNING_FILE="${WORK}/ps-running.txt"
 
 run_prune() {
     local -a extra=("$@")
@@ -272,11 +316,15 @@ run_prune() {
     set +e
     output=$(env -i PATH="${STUBS}:/usr/bin:/bin" HOME="${HOME_DIR}" \
         PODMAN_LOG="${WORK}/podman.log" RMI_LOG="${WORK}/rmi.log" \
-        IMAGES_JSON="${WORK}/images.json" \
-        PS_ALL="${WORK}/ps-all.txt" PS_RUNNING="${WORK}/ps-running.txt" \
+        IMAGES_JSON="${IMAGES_FILE}" TWO_NAME_IDS="${WORK}/two-name-ids" \
+        INDEX_DIGESTS="${WORK}/index-digests" \
+        STUB_FAIL="${STUB_FAIL:-}" \
+        PS_ALL="${PS_ALL_FILE}" PS_RUNNING="${PS_RUNNING_FILE}" \
         CS_QUADLET_DIR="${QUAD}" CS_PRUNE_CONFIG_DIRS="" \
+        CS_UPDATE_STATE_DIR="${WORK}/update-state" \
         CS_PRUNE_NOW="${NOW}" CS_MAINTENANCE_LOCK="${LOCK}" \
         CS_PRUNE_UNTIL_HOURS="${CS_PRUNE_UNTIL_HOURS:-336}" \
+        CS_PRUNE_LOCK_WAIT="${CS_PRUNE_LOCK_WAIT:-1}" \
         bash "${ROOT}/ops/cs-image-prune" "${extra[@]}" 2>&1)
     status=$?
     set -e
@@ -358,14 +406,279 @@ assert_not_contains "rmi keeps the drop-in" "${rmi_log}" "sha256:888888888888"
 assert_not_contains "rmi keeps the young sha tag" "${rmi_log}" "sha256:eeeeeeeeeeee"
 assert_not_contains "rmi keeps the newest extra release" "${rmi_log}" "sha256:abcdabcdabcd"
 
+# A podman that fails must fail the unit, and must not delete from a partial
+# listing or without the container list.
+for broken in images ps; do
+    STUB_FAIL="${broken}" run_prune
+    [[ "${status}" -ne 0 ]] || fail "a failing podman ${broken} should fail the run: ${output}"
+    assert_contains "a failing podman ${broken} is named" "${output}" "error: podman ${broken} failed"
+    assert_not_contains "a failing podman ${broken} prunes nothing" "$(cat "${WORK}/podman.log")" "prune"
+    assert_not_contains "a failing podman ${broken} removes nothing" "$(cat "${WORK}/podman.log")" "rmi"
+done
+# So must a failing lookup of a pinned digest: without it an untagged image
+# cannot be matched to the unit or rollback file that pins it.
+STUB_FAIL="digest" run_prune
+[[ "${status}" -ne 0 ]] || fail "a failing digest lookup should fail the run: ${output}"
+assert_contains "a failing digest lookup is named" "${output}" "error: podman images --filter digest="
+assert_not_contains "a failing digest lookup prunes nothing" "$(cat "${WORK}/podman.log")" "prune"
+assert_not_contains "a failing digest lookup removes nothing" "$(cat "${WORK}/podman.log")" "rmi"
+# One refused removal fails the unit; the other removals still happen.
+STUB_FAIL="rmi:sha256:cccccccccccc$(printf '0%.0s' {1..52})" run_prune
+[[ "${status}" -ne 0 ]] || fail "a refused rmi should fail the run: ${output}"
+assert_contains "a refused rmi is named" "${output}" \
+    "error: could not remove ghcr.io/kevintcoughlin/cs-server:1.4.0"
+assert_eq "the other six images are still removed" "6" "$(grep -c '^removed ghcr.io' <<< "${output}")"
+assert_contains "a refused rmi is not counted as freed" "${output}" "freed 6.00 GiB"
+
+CS_PRUNE_UNTIL_HOURS=72 run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "72h dry-run: ${output}"
+assert_contains "the keep reason names a cutoff in days" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:sha-3333333 (not older than 3 days)"
+CS_PRUNE_UNTIL_HOURS=50 run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "50h dry-run: ${output}"
+assert_contains "the keep reason names a cutoff in hours" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:sha-3333333 (not older than 50h)"
+
+# The listing real podman prints (5.4 and 6.2): a bare hex Id, no RepoTags,
+# every name in Names, and one row per tag for an image with two tags.
+FIRST_IMAGES="${IMAGES_FILE}"
+FIRST_PS_ALL="${PS_ALL_FILE}"
+FIRST_QUAD="${QUAD}"
+IMAGES_FILE="${WORK}/rows.json"
+PS_ALL_FILE="${WORK}/rows-ps.txt"
+QUAD="${WORK}/rows-quadlet"
+mkdir -p "${QUAD}"
+python3 - "${IMAGES_FILE}" "${NOW}" "${DAY}" "${GIB}" <<'PY'
+import json
+import sys
+
+path, now_s, day_s, gib_s = sys.argv[1:5]
+now, day, gib = int(now_s), int(day_s), int(gib_s)
+repo = "ghcr.io/kevintcoughlin/cs-server"
+
+
+def rows(char, names, age_days, containers=0):
+    digest = "sha256:" + (char * 64)[:63] + "d"
+    base = {
+        "Id": (char * 64)[:64],
+        "ParentId": "",
+        "RepoDigests": sorted({n.split("@")[0].rsplit(":", 1)[0] + "@" + digest for n in names}),
+        "Size": gib,
+        "Containers": containers,
+        "Digest": digest,
+        "Created": now - age_days * day,
+        "CreatedAt": "",
+    }
+    if not names:
+        return [dict(base, Dangling=True, Repository="<none>", Tag="<none>")]
+    base["Names"] = names
+    tagged = [n for n in names if "@" not in n]
+    if not tagged:
+        return [dict(base, Repository=names[0].split("@")[0], Tag="<none>")]
+    out = []
+    for name in tagged:
+        name_repo, tag = name.rsplit(":", 1)
+        out.append(dict(base, Repository=name_repo, Tag=tag))
+    return out
+
+
+listing = []
+listing += rows("a", [repo + ":1.6.0"], 5)
+listing += rows("b", [repo + ":1.5.0"], 30)
+listing += rows("c", [repo + ":latest", repo + ":1.4.0"], 60)
+# Pulled by digest: the only name is repo@sha256:..., and podman shows no tag.
+listing += rows("d", ["docker.io/library/debian@sha256:" + "9" * 64], 40)
+listing += rows("e", [repo + "@sha256:" + "e" * 63 + "d"], 20)
+# :main moved on while a server still runs this build: no name, one container.
+listing += rows("f", [], 20)
+# Named only by unit files that are reached through a symlink.
+listing += rows("3", ["ghcr.io/example/sidecar:2"], 40)
+listing += rows("4", ["ghcr.io/example/proxy:1"], 40)
+# Named by a unit with no tag, by a Docker Hub short name, and by a short Id.
+listing += rows("5", ["ghcr.io/example/fastdl:latest"], 40)
+listing += rows("6", ["docker.io/library/caddy:2"], 40)
+listing += rows("7", ["docker.io/library/nginx:latest"], 40)
+listing += rows("8", ["quay.io/example/tool:1"], 40)
+# Not named: the units use another tag and another build of this repository.
+listing += rows("9", ["ghcr.io/example/other:latest"], 40)
+# Held by a build container: counted in the listing, absent from podman ps -a.
+listing += rows("a1", [], 3, containers=1)
+listing += rows("b2", ["ghcr.io/example/builder:1"], 40, containers=1)
+# The build the last rollout replaced. cs-server-update pulled it as :main and
+# never gave it another tag, so it has no name now. Nothing runs it.
+listing += rows("c3", [], 9)
+listing += rows("1", [], 3)
+listing += rows("2", [], 3)
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(listing, fh, indent=4)
+PY
+printf '%s\n' 'ghcr.io/kevintcoughlin/cs-server:1.6.0|aaaaaaaaaaaa' > "${PS_ALL_FILE}"
+printf 'ghcr.io/kevintcoughlin/cs-server@sha256:%sd|ffffffffffff\n' \
+    "$(printf 'f%.0s' {1..63})" >> "${PS_ALL_FILE}"
+printf '[Container]\nImage=ghcr.io/kevintcoughlin/cs-server:sha-eeeeeee@sha256:%sd\n' \
+    "$(printf 'e%.0s' {1..63})" > "${QUAD}/stopped.container"
+mkdir -p "${WORK}/units-elsewhere/more"
+printf '[Container]\nImage=ghcr.io/example/sidecar:2\n' > "${WORK}/units-elsewhere/sidecar.container"
+printf '[Container]\nImage=ghcr.io/example/proxy:1\n' > "${WORK}/units-elsewhere/more/proxy.container"
+ln -s "${WORK}/units-elsewhere/sidecar.container" "${QUAD}/sidecar.container"
+ln -s "${WORK}/units-elsewhere/more" "${QUAD}/more"
+printf '[Container]\nImage=ghcr.io/example/fastdl\n' > "${QUAD}/fastdl.container"
+printf '[Container]\nImage=caddy:2\n' > "${QUAD}/caddy.container"
+printf '[Container]\nImage=nginx\n' > "${QUAD}/nginx.container"
+printf '[Container]\nImage=888888888888\n' > "${QUAD}/tool.container"
+printf '[Container]\nImage=ghcr.io/example/other:2\n' > "${QUAD}/other.container"
+printf '[Container]\nImage=ghcr.io/example/other@sha256:%s\n' \
+    "$(printf '0%.0s' {1..64})" > "${QUAD}/other-pinned.container"
+
+run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "rows dry-run: ${output}"
+assert_contains "a symlinked unit file still names its image" "${output}" \
+    "keep ghcr.io/example/sidecar:2 (quadlet)"
+assert_contains "a symlinked unit directory still names its image" "${output}" \
+    "keep ghcr.io/example/proxy:1 (quadlet)"
+assert_contains "Image= with no tag names :latest" "${output}" \
+    "keep ghcr.io/example/fastdl:latest (quadlet)"
+assert_contains "a Docker Hub short name names the stored image" "${output}" \
+    "keep docker.io/library/caddy:2 (quadlet)"
+assert_contains "a Docker Hub short name with no tag names :latest" "${output}" \
+    "keep docker.io/library/nginx:latest (quadlet)"
+assert_contains "Image= with a short Id names the image" "${output}" \
+    "keep quay.io/example/tool:1 (quadlet)"
+assert_contains "another tag or another digest does not name :latest" "${output}" \
+    "would remove ghcr.io/example/other:latest"
+assert_eq "an image with two tags is planned once" "1" \
+    "$(grep -c 'would remove .*cs-server:1.4.0' <<< "${output}")"
+assert_contains "an image with two tags names both" "${output}" \
+    "would remove ghcr.io/kevintcoughlin/cs-server:latest, ghcr.io/kevintcoughlin/cs-server:1.4.0 (sha256:cccccccccccc"
+assert_contains "an image with two tags is counted once" "${output}" "would free 6.00 GiB"
+assert_contains "an untagged image a container uses is kept" "${output}" \
+    "keep sha256:ffffffffffff"
+assert_not_contains "an untagged image a container uses is not reported as removed" "${output}" \
+    "would remove dangling sha256:ffffffffffff"
+assert_contains "an unused untagged image goes" "${output}" "would remove dangling sha256:111111111111"
+assert_contains "an untagged image with a container in the listing is kept" "${output}" \
+    "keep sha256:a1a1a1a1a1a1"
+assert_contains "a tagged image with a container in the listing is kept" "${output}" \
+    "keep ghcr.io/example/builder:1 (container)"
+assert_contains "a digest-only name is printed as stored" "${output}" \
+    "would remove docker.io/library/debian@sha256:9999"
+assert_not_contains "a digest-only name is not called latest" "${output}" "debian:latest"
+assert_contains "a digest-only name pinned by a stopped unit stays" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server@sha256:eeee"
+assert_contains "the stopped unit's pin is the reason" "${output}" "d (quadlet)"
+assert_contains "rows keep the running release" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:1.6.0 (container)"
+assert_contains "rows keep the previous release" "${output}" \
+    "keep ghcr.io/kevintcoughlin/cs-server:1.5.0 (newest previous release)"
+
+printf 'sha256:%s\n' "$(printf 'c%.0s' {1..64})" > "${WORK}/two-name-ids"
+run_prune
+[[ "${status}" -eq 0 ]] || fail "rows prune: ${output}"
+assert_contains "an image with two tags is removed" "${output}" \
+    "removed ghcr.io/kevintcoughlin/cs-server:latest, ghcr.io/kevintcoughlin/cs-server:1.4.0 (sha256:cccccccccccc"
+assert_eq "only the image with two tags is untagged" "1" "$(grep -c '^untag ' "${WORK}/podman.log")"
+assert_contains "the extra name comes off by Id before the removal" "$(cat "${WORK}/podman.log")" \
+    "untag -- sha256:$(printf 'c%.0s' {1..64}) ghcr.io/kevintcoughlin/cs-server:1.4.0"
+assert_not_contains "rmi is never forced" "$(cat "${WORK}/podman.log")" "rmi -f"
+assert_not_contains "rmi is never forced (long flag)" "$(cat "${WORK}/podman.log")" "--force"
+assert_eq "an image with two tags is deleted once" "1" \
+    "$(grep -c '^rmi -- sha256:cccccccccccc' "${WORK}/rmi.log")"
+assert_contains "rows prune counts the image once" "${output}" "freed 6.00 GiB"
+assert_not_contains "rows prune does not claim the image a container uses" "${output}" \
+    "removed dangling sha256:ffffffffffff"
+assert_not_contains "rows prune keeps the digest pin" "$(cat "${WORK}/rmi.log")" "sha256:eeeeeeeeeeee"
+
+# A stopped unit still pins the untagged build 1111 by digest. Quadlet
+# containers are removed on stop, so the unit file is the only thing naming it.
+# The pin holds the digest of the index (…e here). The listing of an untagged
+# image has only the platform manifest's digest (…d), so the two never match;
+# podman's digest filter is what connects them.
+printf '[Container]\nImage=ghcr.io/kevintcoughlin/cs-server:sha-1111111@sha256:%se\n' \
+    "$(printf '1%.0s' {1..63})" > "${QUAD}/held.container"
+printf 'sha256:%se sha256:%s\n' "$(printf '1%.0s' {1..63})" "$(printf '1%.0s' {1..64})" \
+    > "${WORK}/index-digests"
+run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "pinned untagged dry-run: ${output}"
+assert_contains "a pinned untagged image is kept" "${output}" "keep sha256:111111111111"
+assert_contains "the pin is the reason" "${output}" "1111 (quadlet)"
+assert_contains "the blanket prune is named as skipped" "${output}" "not running podman image prune -f"
+assert_not_contains "the blanket prune is not planned" "${output}" "would run: podman image prune -f"
+assert_contains "another untagged image still goes" "${output}" "would remove untagged (sha256:222222222222"
+assert_contains "the pinned image is not counted" "${output}" "would free 5.00 GiB"
+run_prune
+[[ "${status}" -eq 0 ]] || fail "pinned untagged prune: ${output}"
+assert_eq "podman image prune is not run over a pinned untagged image" "0" \
+    "$(grep -c '^image prune' "${WORK}/podman.log" || true)"
+assert_contains "the other untagged image is removed by Id" "$(cat "${WORK}/rmi.log")" \
+    "rmi -- sha256:222222222222"
+assert_not_contains "the pinned untagged image is not removed" "$(cat "${WORK}/rmi.log")" \
+    "sha256:111111111111"
+assert_not_contains "the in-use untagged image is not removed" "$(cat "${WORK}/rmi.log")" \
+    "sha256:ffffffffffff"
+assert_eq "an untagged image is never untagged" "1" "$(grep -c '^untag ' "${WORK}/podman.log")"
+
+# After a rollout on the main channel: the unit file names the new build, and
+# only cs-server-update's rollback file names the one it replaced.
+rm "${QUAD}/held.container"
+mkdir -p "${WORK}/update-state/http"
+printf 'ghcr.io/kevintcoughlin/cs-server:sha-c3c3c3c@sha256:%sce\n' \
+    "$(printf 'c3%.0s' {1..31})" > "${WORK}/update-state/scoutzknivez.image"
+printf 'sha256:%sce sha256:%s\n' "$(printf 'c3%.0s' {1..31})" "$(printf 'c3%.0s' {1..32})" \
+    > "${WORK}/index-digests"
+# A cached API body is not a rollback file, whatever it mentions.
+printf '{"sha": "sha256:%sd"}\n' "$(printf '2%.0s' {1..63})" > "${WORK}/update-state/http/commit.body"
+run_prune --dry-run
+[[ "${status}" -eq 0 ]] || fail "rollback file dry-run: ${output}"
+assert_contains "the build a rollback file names is kept" "${output}" "keep sha256:c3c3c3c3c3c3"
+assert_contains "the rollback file is the reason" "${output}" "c3 (rollback)"
+assert_contains "the blanket prune is skipped for a rollback image" "${output}" \
+    "not running podman image prune -f"
+assert_contains "an untagged image no file names goes by Id" "${output}" \
+    "would remove untagged (sha256:111111111111"
+assert_contains "the http cache does not keep an image" "${output}" \
+    "would remove untagged (sha256:222222222222"
+assert_contains "the rollback image is not counted" "${output}" "would free 5.00 GiB"
+run_prune
+[[ "${status}" -eq 0 ]] || fail "rollback file prune: ${output}"
+assert_eq "podman image prune is not run over a rollback image" "0" \
+    "$(grep -c '^image prune' "${WORK}/podman.log" || true)"
+assert_not_contains "the rollback image is not removed" "$(cat "${WORK}/rmi.log")" \
+    "sha256:c3c3c3c3c3c3"
+assert_contains "the unnamed untagged images are removed by Id" "$(cat "${WORK}/rmi.log")" \
+    "rmi -- sha256:111111111111"
+rm -r "${WORK}/update-state"
+
+IMAGES_FILE="${FIRST_IMAGES}"
+PS_ALL_FILE="${FIRST_PS_ALL}"
+QUAD="${FIRST_QUAD}"
+
 exec 8>>"${LOCK}"
 /usr/bin/flock -n 8
 run_prune
 /usr/bin/flock -u 8
 exec 8>&-
-assert_contains "shared lock skips the run" "${output}" "another maintenance job is running; not pruning"
+assert_contains "a busy lock is waited for" "${output}" "another maintenance job is running; waiting up to 1s"
+assert_contains "a lock that stays busy skips the run" "${output}" \
+    "another maintenance job is still running after 1s; not pruning"
 [[ "${status}" -eq 0 ]] || fail "lock contention should not fail the timer: ${output}"
 [[ ! -s "${WORK}/podman.log" ]] || fail "lock contention still called podman: $(cat "${WORK}/podman.log")"
+
+# The other job finishes inside the wait: the prune runs after it.
+/usr/bin/flock "${LOCK}" -c 'sleep 2' &
+lock_holder=$!
+for _ in $(seq 1 50); do
+    /usr/bin/flock -n "${LOCK}" -c true || break
+    sleep 0.1
+done
+CS_PRUNE_LOCK_WAIT=30 run_prune
+wait "${lock_holder}"
+[[ "${status}" -eq 0 ]] || fail "prune after a released lock: ${output}"
+assert_contains "the wait is logged" "${output}" "another maintenance job is running; waiting up to 30s"
+assert_not_contains "a released lock does not skip the run" "${output}" "not pruning"
+assert_contains "the prune runs once the lock is free" "$(cat "${WORK}/podman.log")" "images --format json"
+CS_PRUNE_LOCK_WAIT=soon run_prune
+[[ "${status}" -ne 0 ]] || fail "a bad CS_PRUNE_LOCK_WAIT should fail: ${output}"
+assert_contains "a bad lock wait is named" "${output}" "error: invalid CS_PRUNE_LOCK_WAIT"
 
 output=$(env -i PATH="${STUBS}:/usr/bin:/bin" HOME="${HOME_DIR}" \
     bash "${ROOT}/ops/cs-image-prune" --help 2>&1)
@@ -435,7 +748,8 @@ assert_contains "plan turns the prune off" "${output}" "Image prune: off (CS_UPD
 readme=$(cat "${ROOT}/README.md")
 assert_contains "readme documents the weekly prune" "${readme}" "cs-image-prune"
 assert_contains "readme names Sunday morning" "${readme}" "Sundays at 05:30 America/Los_Angeles"
-assert_contains "readme names the maintenance lock" "${readme}" "cs-image-prune"
+assert_contains "readme names the maintenance lock" "${readme}" \
+    "and \`cs-image-prune\` share \`/run/lock/cs-server-maintenance.lock\`"
 
 bash -n "${ROOT}/ops/cs-image-prune"
 if command -v shellcheck >/dev/null 2>&1; then
