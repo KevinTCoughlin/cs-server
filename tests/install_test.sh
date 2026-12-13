@@ -217,6 +217,33 @@ install CS_GAME=dod CS_INSTANCE=two CS_PORT=27017 -- --print-unit
 expect_ok "--print-unit for a game instance"
 assert_contains "--print-unit: home-relative config path" "${output}" "Volume=%h/.config/dod-server-two/server.cfg:/hlds/dod/server.cfg:ro,Z"
 
+# Quadlet and systemd split an unquoted Environment= value on whitespace.
+# A title HOSTNAME_RE accepts has to be one quoted assignment, or the
+# container only receives the first word.
+hostname_line() {
+    grep -F 'SERVER_HOSTNAME=' <<< "${output}" || true
+}
+install 'SERVER_HOSTNAME=Christmas Dust2 | 24-7 de_dust2_xmas' \
+    CS_SERVER_IMAGE=localhost/cs-server:latest -- --print-unit
+expect_ok "print-unit with a hostname that contains spaces"
+assert_eq "hostname with spaces and a bar is one quoted assignment" \
+    'Environment="SERVER_HOSTNAME=Christmas Dust2 | 24-7 de_dust2_xmas"' \
+    "$(hostname_line)"
+install 'SERVER_HOSTNAME=#1 [Dust2] (A)! site: @x & y+z_ok.' \
+    CS_SERVER_IMAGE=localhost/cs-server:latest -- --print-unit
+expect_ok "print-unit with the rest of the hostname alphabet"
+assert_eq "brackets, punctuation and a leading hash stay inside the quotes" \
+    'Environment="SERVER_HOSTNAME=#1 [Dust2] (A)! site: @x & y+z_ok."' \
+    "$(hostname_line)"
+install 'SERVER_HOSTNAME= Christmas Dust2 ' \
+    CS_SERVER_IMAGE=localhost/cs-server:latest -- --print-unit
+expect_ok "print-unit with leading and trailing spaces"
+assert_eq "leading and trailing spaces stay in the title" \
+    'Environment="SERVER_HOSTNAME= Christmas Dust2 "' \
+    "$(hostname_line)"
+install 'SERVER_HOSTNAME=Dust2"; quit' CS_SERVER_IMAGE=localhost/cs-server:latest -- --print-unit
+expect_die "a quote in the hostname is refused" "Invalid SERVER_HOSTNAME"
+
 # --- Podman: Quadlet unit ---------------------------------------------------
 use_runtimes podman docker
 fresh_home

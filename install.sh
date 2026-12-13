@@ -1199,7 +1199,14 @@ quadlet_unit() {
     fi
     local hostname_env=""
     if [[ -n "${SERVER_HOSTNAME}" ]]; then
-        hostname_env="Environment=SERVER_HOSTNAME=${SERVER_HOSTNAME}"$'\n'
+        # Environment= is a whitespace-separated list, in systemd and in
+        # Quadlet's parser. An unquoted title is cut at the first space, so
+        # the container only sees that word. HOSTNAME_RE allows spaces and
+        # []()|#!.,:@&+_- and rejects quotes, backslashes and %, so one pair
+        # of double quotes around the whole assignment keeps the title.
+        # Every other Environment= value is checked to reject spaces (a
+        # FASTDL_URL's % is already written as %%).
+        printf -v hostname_env 'Environment="SERVER_HOSTNAME=%s"\n' "${SERVER_HOSTNAME}"
     fi
 
     cat << QUADLET
