@@ -90,7 +90,7 @@ while IFS= read -r line; do
         # does not mount them, and apply skips them. Only a file the
         # movement mapcycle uses is worth adding to this unit.
         if [[ "${scope_ok}" -eq 1 ]]; then
-            rel=${line#Volume=${prefix}/}
+            rel=${line#Volume="${prefix}"/}
             rel=${rel%%:*}
             maps_rel_required "${rel}" || continue
         fi
