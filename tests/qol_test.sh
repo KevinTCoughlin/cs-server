@@ -173,4 +173,162 @@ assert_not_contains "FastDL does not file-mount a fastdl=no climb map" \
     "$(cat "${ROOT}/quadlet/cs-fastdl-movement.container")" \
     "/hlds/cstrike/maps/kz_man_everest.bsp"
 
+# cs status: a Quadlet in auto-restart is not "not found". A running
+# container still reports its podman status.
+STAT="${WORK}/stat"
+mkdir -p "${STAT}/bin" "${STAT}/quad" "${STAT}/units" "${STAT}/home"
+cat > "${STAT}/bin/systemctl" <<'EOF'
+#!/bin/bash
+if [[ "$1" == "--failed" ]]; then
+    exit 0
+fi
+if [[ "$1" == "is-enabled" ]]; then
+    printf 'disabled\n'
+    exit 0
+fi
+unit=""
+for arg in "$@"; do
+    base=${arg%.service}
+    if [[ -f "${CS_FAKE_UNITS}/${base}.show" ]]; then
+        unit=${base}
+    fi
+done
+if [[ -n "${unit}" ]]; then
+    cat "${CS_FAKE_UNITS}/${unit}.show"
+    exit 0
+fi
+printf 'LoadState=not-found\n'
+exit 0
+EOF
+cat > "${STAT}/bin/journalctl" <<'EOF'
+#!/bin/bash
+unit=""
+for arg in "$@"; do
+    base=${arg%.service}
+    if [[ -f "${CS_FAKE_UNITS}/${base}.log" ]]; then
+        unit=${base}
+    fi
+done
+if [[ -n "${unit}" ]]; then
+    cat "${CS_FAKE_UNITS}/${unit}.log"
+    exit 0
+fi
+exit 0
+EOF
+cat > "${STAT}/bin/podman" <<'EOF'
+#!/bin/bash
+if [[ "$1" == "ps" ]]; then
+    for arg in "$@"; do
+        case "${arg}" in
+            name=^*)
+                unit=${arg#name=}
+                unit=${unit#^}
+                unit=${unit%\$}
+                if [[ -f "${CS_FAKE_UNITS}/${unit}.podman" ]]; then
+                    cat "${CS_FAKE_UNITS}/${unit}.podman"
+                fi
+                ;;
+        esac
+    done
+    exit 0
+fi
+if [[ "$1" == "logs" ]]; then
+    unit=${!#}
+    unit=${unit%.service}
+    if [[ -f "${CS_FAKE_UNITS}/${unit}.log" ]]; then
+        cat "${CS_FAKE_UNITS}/${unit}.log"
+    fi
+    exit 0
+fi
+exit 0
+EOF
+cat > "${STAT}/bin/cs-players" <<'EOF'
+#!/bin/bash
+exit 1
+EOF
+chmod +x "${STAT}/bin/systemctl" "${STAT}/bin/journalctl" "${STAT}/bin/podman" "${STAT}/bin/cs-players"
+cat > "${STAT}/quad/cs-server-movement.container" <<'EOF'
+[Container]
+ContainerName=cs-server-movement
+PublishPort=27016:27016/udp
+EOF
+cat > "${STAT}/units/cs-server-movement.show" <<'EOF'
+LoadState=loaded
+ActiveState=activating
+SubState=auto-restart
+NRestarts=9000
+ExecMainStatus=1
+EOF
+printf '%s\n' \
+    'Starting CS 1.6 movement server...' \
+    '[maps] gfx/env/arcnbk.tga is not visible at cstrike/gfx/env/arcnbk.tga and that directory is not writable.' \
+    'Main process exited, code=exited, status=1/FAILURE' \
+    > "${STAT}/units/cs-server-movement.log"
+# Podman has already removed the container, which used to print "not found".
+: > "${STAT}/units/cs-server-movement.podman"
+
+run_cs_status() {
+    env -i PATH="${STAT}/bin:/usr/bin:/bin" HOME="${STAT}/home" \
+        CS_DEPLOY_USER="$(id -un)" \
+        CS_ADMIN_HOME="${STAT}/home" \
+        CS_QUADLET_DIR="${STAT}/quad" \
+        CS_PLAYERS="${STAT}/bin/cs-players" \
+        CS_BACKUP_DIR="${STAT}/home" \
+        CS_REBOOT_REQUIRED_FILE="${STAT}/no-reboot" \
+        CS_FAKE_UNITS="${STAT}/units" \
+        bash "${ROOT}/ops/cs" status
+}
+
+status_out=$(run_cs_status 2>"${STAT}/status.err") || fail "cs status failed: $(cat "${STAT}/status.err")"
+assert_contains "crash loop names auto-restart" "${status_out}" "auto-restart NRestarts=9000 exit=1"
+assert_contains "crash loop shows the maps line" "${status_out}" \
+    "[maps] gfx/env/arcnbk.tga is not visible"
+assert_contains "crash loop still has no A2S reply" "${status_out}" "no A2S reply"
+assert_not_contains "crash loop is not reported as not found" "${status_out}" "not found"
+
+# An exited container plus auto-restart is the same loop, not the Exited line.
+printf 'Exited (1) 2 seconds ago\n' > "${STAT}/units/cs-server-movement.podman"
+status_out=$(run_cs_status 2>"${STAT}/status.err") || fail "cs status failed: $(cat "${STAT}/status.err")"
+assert_contains "exited container in auto-restart" "${status_out}" "auto-restart NRestarts=9000 exit=1"
+assert_not_contains "exited container is not the status" "${status_out}" "Exited (1)"
+
+# A container that is up keeps its podman status even after earlier restarts.
+cat > "${STAT}/quad/scoutzknivez.container" <<'EOF'
+[Container]
+ContainerName=scoutzknivez
+PublishPort=27015:27015/udp
+EOF
+cat > "${STAT}/units/scoutzknivez.show" <<'EOF'
+LoadState=loaded
+ActiveState=active
+SubState=running
+NRestarts=4
+ExecMainStatus=0
+EOF
+printf 'Up 2 hours\n' > "${STAT}/units/scoutzknivez.podman"
+printf 'Up 2 hours\n' > "${STAT}/units/cs-server-movement.podman"
+cat > "${STAT}/units/cs-server-movement.show" <<'EOF'
+LoadState=loaded
+ActiveState=active
+SubState=running
+NRestarts=9000
+ExecMainStatus=0
+EOF
+status_out=$(run_cs_status 2>"${STAT}/status.err") || fail "cs status failed: $(cat "${STAT}/status.err")"
+assert_contains "running movement server shows podman" "${status_out}" "Up 2 hours"
+assert_contains "running scoutz server shows podman" "${status_out}" "scoutzknivez"
+assert_not_contains "a running server is not auto-restart" "${status_out}" "auto-restart"
+
+# A unit systemd does not have is still "not found".
+cat > "${STAT}/quad/missing.container" <<'EOF'
+[Container]
+ContainerName=cs-server-missing
+PublishPort=27019:27019/udp
+EOF
+rm -f "${STAT}/units/cs-server-movement.podman" "${STAT}/units/scoutzknivez.podman"
+rm -f "${STAT}/quad/cs-server-movement.container" "${STAT}/quad/scoutzknivez.container"
+status_out=$(run_cs_status 2>"${STAT}/status.err") || fail "cs status failed: $(cat "${STAT}/status.err")"
+assert_contains "unknown unit is not found" "${status_out}" "not found"
+assert_not_contains "unknown unit is not a crash loop" "${status_out}" "auto-restart"
+
 printf 'qol tests passed\n'

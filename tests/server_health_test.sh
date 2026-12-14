@@ -155,6 +155,7 @@ assert_contains "failure names the dead port" "${body}" "port(s): **27016**"
 assert_contains "failure shows the live port" "${body}" "27015 up: ScoutzKnivez"
 assert_contains "failure shows the dead port" "${body}" "27016 down: no A2S_INFO or ping reply"
 assert_contains "failure still points at the run" "${body}" "actions/runs/99"
+assert_contains "failure tells auto-restart apart from not found" "${body}" "auto-restart"
 
 recent=$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
 cat > "${WORK}/view.json" <<EOF

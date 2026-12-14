@@ -12,7 +12,7 @@ source "${ROOT}/tests/lib.sh"
 
 SCRIPT="${ROOT}/scripts/overlay-host-maps.sh"
 WORK=$(mktemp -d)
-trap 'rm -rf "${WORK}"' EXIT
+trap 'chmod -R u+w "${WORK}" 2>/dev/null || true; rm -rf "${WORK}"' EXIT
 
 run_maps() {
     set +e
@@ -247,5 +247,118 @@ xmas_stage=$(
 [[ ! -e "${xmas_stage}/cstrike/sound/stray.wav" ]] || fail "hostdl served a file the row does not list"
 assert_contains "climb map stays off the sidecar" "$(cat "${WORK}/xmas-stage.err")" \
     "not serving kz_man_everest (fastdl=no)"
+
+# A read-only game dir, the way the container root is. Files for a map this
+# server does not play are a warning. A file its mapcycle uses still exits 1.
+ro_tree() {
+    local root=$1
+    mkdir -p "${root}/cstrike/maps" "${root}/host/maps" "${root}/host/gfx/env" \
+        "${root}/host/models/xmasblock" "${root}/host/sound/xmasblock"
+    printf 'bsp\n' > "${root}/host/maps/kz_fromhost.bsp"
+    printf 'xmas\n' > "${root}/host/maps/de_dust2_xmas.bsp"
+    printf 'res\n' > "${root}/host/maps/de_dust2_xmas.res"
+    printf 'tga\n' > "${root}/host/gfx/env/arcnbk.tga"
+    printf 'mdl\n' > "${root}/host/models/xmasblock/lekstok.mdl"
+    printf 'wav\n' > "${root}/host/sound/xmasblock/coolwind2.wav"
+    printf 'kz_fromhost\n' > "${root}/cstrike/mapcycle-movement.txt"
+    printf 'de_dust2_xmas\n' > "${root}/cstrike/mapcycle-dust2-xmas.txt"
+}
+
+ro_lock() {
+    chmod a-w "$1/cstrike" "$1/cstrike/maps"
+}
+
+ro_apply() {
+    local root=$1
+    shift
+    set +e
+    (
+        cd "${root}"
+        env -u MODE -u MAP "$@" \
+            MAPS_MANIFEST="${ROOT}/maps/manifest.tsv" \
+            GAME=cstrike \
+            bash "${SCRIPT}" apply
+    ) >"${WORK}/ro.out" 2>"${WORK}/ro.err"
+    ro_status=$?
+    set -e
+    ro_err=$(cat "${WORK}/ro.err")
+    ro_out=$(cat "${WORK}/ro.out")
+}
+
+ro_tree "${WORK}/ro-miss"
+ro_lock "${WORK}/ro-miss"
+ro_apply "${WORK}/ro-miss" MAPCYCLE=mapcycle-movement.txt MAPS_LOCAL="${WORK}/ro-miss/host"
+[[ "${ro_status}" -ne 0 ]] || fail "an unmounted rotation bsp should fail: ${ro_err}"
+assert_contains "missing rotation bsp is fatal" "${ro_err}" "is not visible"
+assert_contains "missing rotation bsp names the file" "${ro_err}" "maps/kz_fromhost.bsp"
+assert_contains "christmas sky is not fatal on the movement cycle" "${ro_err}" \
+    "skipping gfx/env/arcnbk.tga: not part of this server's mapcycle (mapcycle-movement.txt)"
+assert_contains "christmas bsp is not fatal on the movement cycle" "${ro_err}" \
+    "skipping maps/de_dust2_xmas.bsp"
+assert_not_contains "the skipped sky is not described as a missing mount" "${ro_err}" \
+    "gfx/env/arcnbk.tga is not visible"
+
+ro_tree "${WORK}/ro-ok"
+printf 'mounted\n' > "${WORK}/ro-ok/cstrike/maps/kz_fromhost.bsp"
+ro_lock "${WORK}/ro-ok"
+ro_apply "${WORK}/ro-ok" MAPCYCLE=mapcycle-movement.txt MAPS_LOCAL="${WORK}/ro-ok/host"
+[[ "${ro_status}" -eq 0 ]] || fail "mounted rotation bsp should allow other files: ${ro_err}"
+assert_contains "summary counts the skipped files" "${ro_out}" "skipped"
+assert_contains "christmas sound is skipped" "${ro_err}" "skipping sound/xmasblock/coolwind2.wav"
+assert_contains "christmas model is skipped" "${ro_err}" "skipping models/xmasblock/lekstok.mdl"
+[[ ! -e "${WORK}/ro-ok/cstrike/gfx/env/arcnbk.tga" ]] || fail "a skipped file was linked on a read-only tree"
+
+ro_tree "${WORK}/ro-xmas"
+printf 'mounted\n' > "${WORK}/ro-xmas/cstrike/maps/de_dust2_xmas.bsp"
+printf 'mounted\n' > "${WORK}/ro-xmas/cstrike/maps/de_dust2_xmas.res"
+mkdir -p "${WORK}/ro-xmas/cstrike/gfx/env" "${WORK}/ro-xmas/cstrike/models/xmasblock"
+printf 'mounted\n' > "${WORK}/ro-xmas/cstrike/gfx/env/arcnbk.tga"
+printf 'mounted\n' > "${WORK}/ro-xmas/cstrike/models/xmasblock/lekstok.mdl"
+ro_lock "${WORK}/ro-xmas"
+ro_apply "${WORK}/ro-xmas" MAPCYCLE=mapcycle-dust2-xmas.txt MAP=de_dust2_xmas \
+    MAPS_LOCAL="${WORK}/ro-xmas/host"
+[[ "${ro_status}" -ne 0 ]] || fail "an unmounted manifest extra should fail: ${ro_err}"
+assert_contains "christmas sound is required on its own cycle" "${ro_err}" \
+    "sound/xmasblock/coolwind2.wav is not visible"
+assert_contains "movement bsp is not required on the christmas cycle" "${ro_err}" \
+    "skipping maps/kz_fromhost.bsp: not part of this server's mapcycle (mapcycle-dust2-xmas.txt)"
+
+ro_tree "${WORK}/ro-legacy"
+ro_lock "${WORK}/ro-legacy"
+ro_apply "${WORK}/ro-legacy" MAPS_LOCAL="${WORK}/ro-legacy/host"
+[[ "${ro_status}" -ne 0 ]] || fail "with no mapcycle, an unmounted file should still fail: ${ro_err}"
+assert_contains "legacy check still asks for a mount" "${ro_err}" "is not visible"
+assert_not_contains "legacy check does not skip host files" "${ro_err}" \
+    "not part of this server's mapcycle"
+
+# shellcheck disable=SC1090
+source "${SCRIPT}"
+if ! MAPCYCLE=mapcycle-movement.txt GAME=cstrike maps_unit_scope; then
+    fail "movement mapcycle should scope"
+fi
+if maps_rel_required "maps/kz_man_everest.bsp"; then
+    :
+else
+    fail "kz_man_everest.bsp should be required for the movement cycle"
+fi
+if maps_rel_required "gfx/env/arcnbk.tga"; then
+    fail "arcnbk.tga should not be required for the movement cycle"
+fi
+if maps_rel_required "maps/de_dust2_xmas.bsp"; then
+    fail "de_dust2_xmas.bsp should not be required for the movement cycle"
+fi
+if ! MAPCYCLE=mapcycle-dust2-xmas.txt GAME=cstrike maps_unit_scope; then
+    fail "christmas mapcycle should scope"
+fi
+if maps_rel_required "gfx/env/arcnbk.tga"; then
+    :
+else
+    fail "arcnbk.tga should be required for the christmas cycle"
+fi
+if maps_rel_required "sound/xmasblock/coolwind2.wav"; then
+    :
+else
+    fail "coolwind2.wav should be required for the christmas cycle"
+fi
 
 printf 'maps local tests passed\n'

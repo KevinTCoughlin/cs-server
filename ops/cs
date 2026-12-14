@@ -8,6 +8,8 @@
 #   cs backup-now             run the state backup now (and the offsite copy if set up)
 #   cs update [--dry-run]     roll onto the published image when idle
 #   cs motd                   the short summary used in the login banner
+# A unit stuck in systemd auto-restart is reported with NRestarts and the
+# last [maps] or error line, instead of "not found".
 set -uo pipefail
 
 if [[ -r /etc/cs-server/admin.env ]]; then
@@ -95,13 +97,87 @@ a2s() {
     CS_PLAYERS_TIMEOUT="${CS_PLAYERS_TIMEOUT:-3}" "${PLAYERS}" 127.0.0.1 "$1" 2>/dev/null || echo "no A2S reply"
 }
 
+# Set by unit_restart_text. The summary is "auto-restart NRestarts=N exit=C".
+# The detail is the last [maps] line, or the last journal line.
+unit_restart_summary=""
+unit_detail_line=""
+
+# Last useful log line for a crash-looping unit. Journal first (Quadlet
+# removes the container between restarts, so podman logs may be gone).
+unit_last_log() {
+    local name=$1 logs="" line last="" maps_line=""
+    logs=$(as_cs journalctl --user -u "${name}" -n 80 --no-pager -o cat 2>/dev/null) || logs=""
+    if [[ -z "${logs}" ]]; then
+        logs=$(pm logs --tail 80 "${name}" 2>/dev/null) || logs=""
+    fi
+    while IFS= read -r line; do
+        [[ -n "${line}" ]] || continue
+        last=${line}
+        case "${line}" in
+            *'[maps]'*) maps_line=${line} ;;
+        esac
+    done <<< "${logs}"
+    if [[ -n "${maps_line}" ]]; then
+        last=${maps_line}
+    fi
+    last=${last//$'\r'/}
+    if [[ ${#last} -gt 240 ]]; then
+        last=${last:0:240}
+    fi
+    printf '%s\n' "${last}"
+}
+
+# Sets unit_restart_summary (empty when the unit is not stuck) and
+# unit_detail_line. Called directly so those variables survive.
+unit_restart_text() {
+    local name=$1 show="" load="" active="" sub="" restarts="" code="" kind=""
+    unit_restart_summary=""
+    unit_detail_line=""
+    show=$(as_cs systemctl --user show "${name}" \
+        -p LoadState -p ActiveState -p SubState -p NRestarts -p ExecMainStatus \
+        --no-pager 2>/dev/null) || return 0
+    while IFS= read -r line; do
+        case "${line}" in
+            LoadState=*) load=${line#LoadState=} ;;
+            ActiveState=*) active=${line#ActiveState=} ;;
+            SubState=*) sub=${line#SubState=} ;;
+            NRestarts=*) restarts=${line#NRestarts=} ;;
+            ExecMainStatus=*) code=${line#ExecMainStatus=} ;;
+        esac
+    done <<< "${show}"
+    [[ "${load}" == "loaded" ]] || return 0
+    [[ "${restarts}" =~ ^[0-9]+$ ]] || restarts=0
+    if [[ "${sub}" == "auto-restart" || ( "${active}" == "activating" && "${restarts}" -gt 0 ) ]]; then
+        kind="auto-restart"
+    elif [[ "${active}" == "failed" && "${restarts}" -gt 0 ]]; then
+        kind="failed"
+    else
+        return 0
+    fi
+    unit_detail_line=$(unit_last_log "${name}")
+    unit_restart_summary="${kind} NRestarts=${restarts} exit=${code:-?}"
+}
+
 cmd_status() {
     echo "CS server status  $(date '+%Y-%m-%d %H:%M %Z')   host $(hostname)  kernel $(uname -r)"
     echo
     local name port st
     while read -r name port; do
-        st=$(pm ps -a --filter "name=^${name}\$" --format '{{.Status}}' 2>/dev/null || true)
-        printf '%-20s :%-5s %-30s %s\n' "${name}" "${port}" "${st:-not found}" "$(a2s "${port}")"
+        [[ -n "${name}" ]] || continue
+        st=$(pm ps -a --filter "name=^${name}\$" --format '{{.Status}}' 2>/dev/null | head -n 1 || true)
+        unit_restart_text "${name}"
+        # A container that is up wins. Between restarts Quadlet has deleted
+        # it, and podman ps is empty or still says Exited: that is the loop.
+        if [[ -n "${unit_restart_summary}" ]]; then
+            case "${st}" in
+                Up* | running*) ;;
+                *) st="${unit_restart_summary}" ;;
+            esac
+        fi
+        printf '%-20s :%-5s %s  %s\n' "${name}" "${port}" "${st:-not found}" "$(a2s "${port}")"
+        if [[ -n "${unit_restart_summary}" && "${st}" == "${unit_restart_summary}" && -n "${unit_detail_line}" ]]; then
+            printf '    %s\n' "${unit_detail_line}"
+        fi
     done < <(servers)
     echo
     echo "reboot pending : $(reboot_pending)   (auto idle-reboot: $(systemctl is-enabled cs-reboot-if-idle.timer 2>/dev/null || echo disabled))"

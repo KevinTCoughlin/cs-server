@@ -146,6 +146,12 @@ re-extracts from that checked archive. `MAPS_HOST` picks another directory.
 
 A missing directory, or a `maps/` with no `.bsp`, makes the entrypoint and
 the sidecar exit 1. The log names `~/cs-maps` and `just fetch-maps-host`.
+A file in that shared tree that this server's mapcycle does not use (the
+Christmas Dust 2 files on the movement server, a climb map on the Christmas
+server) is a warning. Startup skips it. A file the mapcycle does use that
+is not mounted still exits 1 and names the `Volume=` line. `cs status`
+reports a unit stuck in `auto-restart` with its restart count and the last
+`[maps]` or error line.
 
 ### Roll the movement server onto current main
 
@@ -170,8 +176,9 @@ cd ~/src/cs-server
 bash scripts/fetch-maps-host.sh
 # Expect nine .bsp files under /home/cs/cs-maps/maps, and a line that the
 # download checksums verified. If the script prints extra Volume= lines,
-# a map shipped a file the unit does not mount yet. Add those lines to
+# a movement-cycle file is not mounted yet. Add those lines to
 # cs-server-movement.container only, inside the maps-local block.
+# Files for another server are not listed and do not belong on this unit.
 bash scripts/overlay-host-maps.sh install-unit \
   ~/.config/containers/systemd/cs-server-movement.container
 bash scripts/overlay-host-maps.sh install-unit --fastdl \
