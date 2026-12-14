@@ -17,6 +17,13 @@
 # the stock maps. The game unit bind-mounts each host file onto its own
 # path. The same tree is mounted at /maps-local for both containers.
 #
+# ~/cs-maps is shared. A file another server added (de_dust2_xmas on the
+# movement unit, a climb bsp on the Christmas unit) is not this unit's to
+# mount. apply warns and skips it. A file this server's mapcycle uses — the
+# map's .bsp .res .txt .nav .wad, or an extra from maps/manifest.tsv — that
+# is not visible still exits 1. With no mapcycle to read (MAPCYCLE unset and
+# MODE not climb, surf, auto or movement), every host file is still required.
+#
 # FastDL does not get those file mounts. fastdl.sh builds a serve tree that
 # adds a host file when maps/manifest.tsv marks the row fastdl=yes (public
 # redistribution) or hostdl=yes (this server's own download URL). A fastdl=no
@@ -39,6 +46,10 @@ MAPS_CLEARED=" "
 MAPS_CLEARED_EXTRAS=" "
 MAPS_HOSTDL=" "
 MAPS_HOSTDL_EXTRAS=" "
+# " name|rel " for every manifest extra, including fastdl=no rows.
+MAPS_ALL_EXTRAS=" "
+MAPS_UNIT_NAMES=" "
+MAPS_UNIT_CYCLE=""
 MAPS_MANIFEST_LOADED=0
 
 maps_die() {
@@ -109,6 +120,7 @@ maps_load_manifest() {
     MAPS_CLEARED_EXTRAS=" "
     MAPS_HOSTDL=" "
     MAPS_HOSTDL_EXTRAS=" "
+    MAPS_ALL_EXTRAS=" "
     while IFS= read -r row || [[ -n "${row}" ]]; do
         # A non-whitespace separator: IFS=tab would fold an empty column away.
         # hostdl is optional. A row that stops at fastdl leaves it empty.
@@ -120,21 +132,20 @@ maps_load_manifest() {
         if [[ "${hostdl:-no}" == yes ]]; then
             MAPS_HOSTDL+="${name} "
         fi
-        if [[ "${fastdl:-no}" != yes && "${hostdl:-no}" != yes ]]; then
-            continue
+        if [[ -n "${extras}" && "${extras}" != "-" ]]; then
+            extra_list=()
+            IFS=',' read -r -a extra_list <<< "${extras}"
+            for extra in "${extra_list[@]}"; do
+                [[ -n "${extra}" ]] || continue
+                MAPS_ALL_EXTRAS+="${name}|${extra} "
+                if [[ "${fastdl:-no}" == yes ]]; then
+                    MAPS_CLEARED_EXTRAS+="${extra} "
+                fi
+                if [[ "${hostdl:-no}" == yes ]]; then
+                    MAPS_HOSTDL_EXTRAS+="${extra} "
+                fi
+            done
         fi
-        [[ -n "${extras}" && "${extras}" != "-" ]] || continue
-        extra_list=()
-        IFS=',' read -r -a extra_list <<< "${extras}"
-        for extra in "${extra_list[@]}"; do
-            [[ -n "${extra}" ]] || continue
-            if [[ "${fastdl:-no}" == yes ]]; then
-                MAPS_CLEARED_EXTRAS+="${extra} "
-            fi
-            if [[ "${hostdl:-no}" == yes ]]; then
-                MAPS_HOSTDL_EXTRAS+="${extra} "
-            fi
-        done
     done < "${manifest}"
     MAPS_MANIFEST_LOADED=1
 }
@@ -223,16 +234,108 @@ maps_count_bsps() {
     printf '%s\n' "${count}"
 }
 
+# Where this server's mapcycle file is. The image keeps it under the game
+# directory. A host checkout (fetch-maps-host.sh) keeps it in config/.
+maps_cycle_path() {
+    local cycle=$1 game=${GAME:-cstrike} here
+    if [[ "${cycle}" == /* && -f "${cycle}" ]]; then
+        printf '%s\n' "${cycle}"
+        return 0
+    fi
+    if [[ -f "${game}/${cycle}" ]]; then
+        printf '%s\n' "${game}/${cycle}"
+        return 0
+    fi
+    if [[ -f "${cycle}" ]]; then
+        printf '%s\n' "${cycle}"
+        return 0
+    fi
+    here=$(maps_here)
+    if [[ -f "${here}/../config/${cycle}" ]]; then
+        printf '%s\n' "${here}/../config/${cycle}"
+        return 0
+    fi
+    return 1
+}
+
+# Maps this unit plays. MAPCYCLE names the file; MODE supplies the same
+# default the entrypoint uses when the unit did not. Returns 1 when there
+# is nothing to scope to, and apply then requires every host file.
+maps_unit_scope() {
+    local cycle="" path name
+    MAPS_UNIT_NAMES=" "
+    MAPS_UNIT_CYCLE=""
+    if [[ -n "${MAPCYCLE:-}" ]]; then
+        cycle="${MAPCYCLE}"
+    else
+        case "${MODE:-}" in
+            auto | movement) cycle="mapcycle-movement.txt" ;;
+            climb | surf) cycle="mapcycle-${MODE}.txt" ;;
+            *) return 1 ;;
+        esac
+    fi
+    path=$(maps_cycle_path "${cycle}") || return 1
+    while IFS= read -r name; do
+        [[ -n "${name}" ]] || continue
+        [[ "${name}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || continue
+        if [[ "${MAPS_UNIT_NAMES}" != *" ${name} "* ]]; then
+            MAPS_UNIT_NAMES+="${name} "
+        fi
+    done < <(awk '!/^[[:space:]]*($|;|\/)/ { print $1 }' "${path}")
+    if [[ -n "${MAP:-}" && "${MAP}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+        if [[ "${MAPS_UNIT_NAMES}" != *" ${MAP} "* ]]; then
+            MAPS_UNIT_NAMES+="${MAP} "
+        fi
+    fi
+    [[ "${MAPS_UNIT_NAMES}" != " " ]] || return 1
+    MAPS_UNIT_CYCLE="${cycle}"
+}
+
+# A host path this unit has to mount: a cycle map's own files, or a manifest
+# extra of one of those maps. Stock names are refused earlier.
+maps_rel_required() {
+    local rel=$1 name unit
+    local -a units=()
+    case "${rel}" in
+        maps/*)
+            name=$(maps_name_of "${rel##*/}")
+            [[ -n "${name}" && "${MAPS_UNIT_NAMES}" == *" ${name} "* ]]
+            return
+            ;;
+        *.wad)
+            name="${rel%.wad}"
+            if [[ "${MAPS_UNIT_NAMES}" == *" ${name} "* ]]; then
+                return 0
+            fi
+            ;;
+    esac
+    maps_load_manifest || return 1
+    # shellcheck disable=SC2206 # map names have no whitespace
+    units=(${MAPS_UNIT_NAMES})
+    for unit in "${units[@]}"; do
+        [[ -n "${unit}" ]] || continue
+        if [[ "${MAPS_ALL_EXTRAS}" == *" ${unit}|${rel} "* ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Game container. Writable destination: symlink the host file in, and never
 # replace a file that is already there (stock and baked maps stay). Read-only
-# destination: the Quadlet file mount has to have made the file visible.
+# destination: a file this server's mapcycle uses has to be visible. A file
+# that belongs to another server is a warning.
 maps_apply_game() {
-    local rel dest parent name bsps=0 linked=0 visible=0
+    local rel dest parent name bsps=0 linked=0 visible=0 skipped=0 scoped=0
     [[ -n "${MAPS_LOCAL:-}" ]] || return 0
     maps_require_host "${MAPS_LOCAL}" || return 1
     bsps=$(maps_count_bsps "${MAPS_LOCAL}")
     if [[ "${bsps}" -eq 0 ]]; then
         maps_die "${MAPS_LOCAL}/maps has no .bsp files. Populate ~/cs-maps with: just fetch-maps-host" || return 1
+    fi
+    if maps_unit_scope; then
+        scoped=1
+        maps_load_manifest || return 1
     fi
     while IFS= read -r rel; do
         # Placeholder meshes are mounted writable below, not as game files.
@@ -270,9 +373,18 @@ maps_apply_game() {
             linked=$((linked + 1))
             continue
         fi
+        if [[ "${scoped}" -eq 1 ]] && ! maps_rel_required "${rel}"; then
+            echo "[maps] skipping ${rel}: not part of this server's mapcycle (${MAPS_UNIT_CYCLE})" >&2
+            skipped=$((skipped + 1))
+            continue
+        fi
         maps_die "${rel} is not visible at ${dest} and that directory is not writable. Add a file mount: Volume=${MAPS_UNIT_PREFIX}/${rel}:/hlds/${GAME:-cstrike}/${rel}:ro,Z" || return 1
     done < <(maps_list_host "${MAPS_LOCAL}")
-    echo "[maps] ${bsps} host map(s) under ${MAPS_LOCAL} (${visible} already visible, ${linked} linked)"
+    if [[ "${skipped}" -gt 0 ]]; then
+        echo "[maps] ${bsps} host map(s) under ${MAPS_LOCAL} (${visible} already visible, ${linked} linked, ${skipped} skipped)"
+    else
+        echo "[maps] ${bsps} host map(s) under ${MAPS_LOCAL} (${visible} already visible, ${linked} linked)"
+    fi
 }
 
 maps_stage_dir() {

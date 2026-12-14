@@ -805,11 +805,13 @@ fi
 # sidecar mounts the tree at /maps-local and must not publish fastdl=no.
 if [[ "${ENGINE}" != "container" ]]; then
     HOST_MAPS=$(mktemp -d)
-    mkdir -p "${HOST_MAPS}/maps"
+    mkdir -p "${HOST_MAPS}/maps" "${HOST_MAPS}/gfx/env"
     printf 'not a real bsp\n' > "${HOST_MAPS}/maps/kz_man_everest.bsp"
+    # A file for another server. The movement cycle does not use it.
+    printf 'sky\n' > "${HOST_MAPS}/gfx/env/arcnbk.tga"
     # The container runs as uid 10001. mktemp is mode 700, which that user cannot enter.
-    chmod 755 "${HOST_MAPS}" "${HOST_MAPS}/maps"
-    chmod 644 "${HOST_MAPS}/maps/kz_man_everest.bsp"
+    chmod 755 "${HOST_MAPS}" "${HOST_MAPS}/maps" "${HOST_MAPS}/gfx" "${HOST_MAPS}/gfx/env"
+    chmod 644 "${HOST_MAPS}/maps/kz_man_everest.bsp" "${HOST_MAPS}/gfx/env/arcnbk.tga"
 
     set +e
     missing=$(
@@ -828,6 +830,8 @@ if [[ "${ENGINE}" != "container" ]]; then
     unmounted=$(
         "${ENGINE}" run --rm "${RUN_FLAGS[@]}" \
             -e MAPS_LOCAL=/maps-local \
+            -e MAPCYCLE=mapcycle-movement.txt \
+            -e MODE=auto \
             -v "${HOST_MAPS}:/maps-local:ro" \
             --entrypoint /entrypoint.sh \
             "${IMAGE}" 2>&1
@@ -838,20 +842,28 @@ if [[ "${ENGINE}" != "container" ]]; then
     assert_contains "entrypoint asks for a file mount" "${unmounted}" "is not visible"
     assert_contains "the file mount names the host bsp" "${unmounted}" \
         "kz_man_everest.bsp:/hlds/cstrike/maps/kz_man_everest.bsp:ro,Z"
+    assert_contains "a file outside the mapcycle is skipped" "${unmounted}" \
+        "skipping gfx/env/arcnbk.tga: not part of this server's mapcycle"
 
-    "${ENGINE}" run --rm "${RUN_FLAGS[@]}" \
-        -e MAPS_LOCAL=/maps-local \
-        -v "${HOST_MAPS}:/maps-local:ro" \
-        -v "${HOST_MAPS}/maps/kz_man_everest.bsp:/hlds/cstrike/maps/kz_man_everest.bsp:ro" \
-        --entrypoint bash "${IMAGE}" -c '
-            set -euo pipefail
-            test -f /hlds/cstrike/maps/kz_man_everest.bsp
-            test -s /hlds/cstrike/maps/scoutzknivez.bsp
-            test -s /hlds/cstrike/maps/de_dust2.bsp
-            # shellcheck source=/usr/local/share/cs-server/overlay-host-maps.sh
-            source /usr/local/share/cs-server/overlay-host-maps.sh
-            maps_apply_game >/dev/null
-        ' || fail "file-mounted host map hid a stock map or was not visible"
+    mounted=$(
+        "${ENGINE}" run --rm "${RUN_FLAGS[@]}" \
+            -e MAPS_LOCAL=/maps-local \
+            -e MAPCYCLE=mapcycle-movement.txt \
+            -e MODE=auto \
+            -v "${HOST_MAPS}:/maps-local:ro" \
+            -v "${HOST_MAPS}/maps/kz_man_everest.bsp:/hlds/cstrike/maps/kz_man_everest.bsp:ro" \
+            --entrypoint bash "${IMAGE}" -c '
+                set -euo pipefail
+                test -f /hlds/cstrike/maps/kz_man_everest.bsp
+                test -s /hlds/cstrike/maps/scoutzknivez.bsp
+                test -s /hlds/cstrike/maps/de_dust2.bsp
+                # shellcheck source=/usr/local/share/cs-server/overlay-host-maps.sh
+                source /usr/local/share/cs-server/overlay-host-maps.sh
+                maps_apply_game
+            ' 2>&1
+    ) || fail "file-mounted host map hid a stock map or was not visible: ${mounted}"
+    assert_contains "mounted rotation map skips the other server's file" "${mounted}" \
+        "skipping gfx/env/arcnbk.tga: not part of this server's mapcycle"
 
     printf 'not a real bsp\n' > "${HOST_MAPS}/maps/surf_ski_5.bsp"
     printf 'cleared bsp\n' > "${HOST_MAPS}/maps/cleared_one.bsp"

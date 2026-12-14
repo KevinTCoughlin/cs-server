@@ -73,13 +73,29 @@ done
 [[ "${missing}" -eq 0 ]] || exit 1
 
 block=$(bash "${ROOT}/scripts/overlay-host-maps.sh" quadlet-block)
-scanned=$(bash "${ROOT}/scripts/overlay-host-maps.sh" volumes --host "${MAPS_HOST}" --prefix '%h/cs-maps')
+prefix='%h/cs-maps'
+scanned=$(bash "${ROOT}/scripts/overlay-host-maps.sh" volumes --host "${MAPS_HOST}" --prefix "${prefix}")
+# shellcheck disable=SC1091 # overlay-host-maps.sh is linted on its own
+source "${ROOT}/scripts/overlay-host-maps.sh"
+scope_ok=0
+if MAPCYCLE=mapcycle-movement.txt GAME=cstrike maps_unit_scope; then
+    maps_load_manifest
+    scope_ok=1
+fi
 extra=0
 while IFS= read -r line; do
     [[ "${line}" == Volume=* ]] || continue
     if ! grep -Fxq "${line}" <<< "${block}"; then
+        # Another server's files live in the same tree. The movement unit
+        # does not mount them, and apply skips them. Only a file the
+        # movement mapcycle uses is worth adding to this unit.
+        if [[ "${scope_ok}" -eq 1 ]]; then
+            rel=${line#Volume=${prefix}/}
+            rel=${rel%%:*}
+            maps_rel_required "${rel}" || continue
+        fi
         if [[ "${extra}" -eq 0 ]]; then
-            log "the game unit does not mount these host files yet. Add them inside the maps-local block of cs-server-movement.container only. Do not add them to the FastDL unit."
+            log "the movement unit does not mount these files from its mapcycle. Add them inside the maps-local block of cs-server-movement.container only. Do not add them to the FastDL unit. Files for another server are not listed."
             extra=1
         fi
         printf '%s\n' "${line}"

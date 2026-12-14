@@ -334,7 +334,7 @@ jobs:
 
           ${DETAIL}
 
-          Check: \`ssh\` to the VPS, then \`cs status\`. If the box does not answer at all, use the provider panel to see whether the VPS is running."
+          Check: \`ssh\` to the VPS, then \`cs status\`. A unit stuck restarting is \`auto-restart\` there, with its restart count and the last \`[maps]\` or error line, not \`not found\`. If the box does not answer at all, use the provider panel to see whether the VPS is running."
           if [ -z "$number" ]; then
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --label "$ISSUE_LABEL" --body "$body"
             exit 0

@@ -558,7 +558,7 @@ just fetch-maps-host de_dust2_xmas
 CS_FASTDL=1 CS_MAPS_LOCAL=1 bash install.sh
 ```
 
-`fetch-maps-host` with a name checks the zip against its pinned SHA-256 and writes the bsp, the `.res`, the sound, the models and the skies under `~/cs-maps`. `CS_MAPS_LOCAL=1` bind-mounts those files into the game server. `CS_FASTDL=1` points `FASTDL_URL` at the sidecar and mounts the same tree at `/maps-local` with no per-file mounts (those would publish every host file). The sidecar serves `hostdl=yes` and `fastdl=yes` only. Climb maps stay `hostdl` unset, so they stay off it. No extra environment variable. Run that installer once the unit's image contains this manifest. The installer leaves an existing `mapcycle-dust2.txt` alone; copy the new file into the config directory only after the map is mounted.
+`fetch-maps-host` with a name checks the zip against its pinned SHA-256 and writes the bsp, the `.res`, the sound, the models and the skies under `~/cs-maps`. `CS_MAPS_LOCAL=1` bind-mounts those files into the game server. `CS_FASTDL=1` points `FASTDL_URL` at the sidecar and mounts the same tree at `/maps-local` with no per-file mounts (those would publish every host file). The sidecar serves `hostdl=yes` and `fastdl=yes` only. Climb maps stay `hostdl` unset, so they stay off it. A file left in `~/cs-maps` for another server does not have to be mounted here: startup warns and skips it. A file this server's mapcycle uses still has to be mounted, or the entrypoint exits 1. No extra environment variable. Run that installer once the unit's image contains this manifest. The installer leaves an existing `mapcycle-dust2.txt` alone; copy the new file into the config directory only after the map is mounted.
 
 #### A 24/7 Christmas Dust 2 server
 
