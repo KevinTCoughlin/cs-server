@@ -243,6 +243,8 @@ assert_eq "leading and trailing spaces stay in the title" \
     "$(hostname_line)"
 install 'SERVER_HOSTNAME=Dust2"; quit' CS_SERVER_IMAGE=localhost/cs-server:latest -- --print-unit
 expect_die "a quote in the hostname is refused" "Invalid SERVER_HOSTNAME"
+install 'SERVER_HOSTNAME=Christmas  Dust2' CS_SERVER_IMAGE=localhost/cs-server:latest -- --print-unit
+expect_die "two spaces in a row are refused (HLDS would get one)" "two spaces in a row"
 
 # --- Podman: Quadlet unit ---------------------------------------------------
 use_runtimes podman docker

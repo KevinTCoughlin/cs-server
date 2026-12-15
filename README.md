@@ -573,7 +573,7 @@ CS_INSTANCE=xmas CS_PORT=27018 CS_MODE=vanilla \
   bash install.sh
 ```
 
-`SERVER_HOSTNAME` is optional. The entrypoint passes it on the HLDS command line after `server.cfg`, and `scoutzknivez.amxx` sets it again after every map, because `server.cfg` (and some mode files) set `hostname` and the plugin re-execs them. Quotes, semicolons, backslashes and control characters are refused. 1 to 63 characters.
+`SERVER_HOSTNAME` is optional. The entrypoint passes it on the HLDS command line after `server.cfg`, and `scoutzknivez.amxx` sets it again after every map, because `server.cfg` (and some mode files) set `hostname` and the plugin re-execs them. Quotes, semicolons, backslashes, control characters and two spaces in a row are refused. 1 to 63 characters.
 
 The map has no `.nav`. `CS_MAPS_LOCAL=1` creates `~/cs-maps/nav/de_dust2_xmas.nav` (mode 666) and bind-mounts it writable, without `:ro`, over `maps/de_dust2_xmas.nav`. The root stays read-only. ZBot writes the mesh there once. A `.nav` that came with the archive stays on the read-only file mount instead. The FastDL sidecar does not get that mount.
 

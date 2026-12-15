@@ -58,6 +58,7 @@ expect_invalid "SERVER_HOSTNAME must be" 'SERVER_HOSTNAME=Dust2"; quit'
 expect_invalid "SERVER_HOSTNAME must be" 'SERVER_HOSTNAME=Dust2;quit'
 expect_invalid "SERVER_HOSTNAME must be" $'SERVER_HOSTNAME=Dust2\nquit'
 expect_invalid "SERVER_HOSTNAME must be" "SERVER_HOSTNAME=$(printf 'a%.0s' {1..64})"
+expect_invalid "SERVER_HOSTNAME must not have two spaces" "SERVER_HOSTNAME=Christmas  Dust2"
 
 expect_invalid "LOGS must be 0 or 1" LOGS=on
 expect_invalid "LOG_RETENTION_DAYS must be an integer from 0 to 3650" LOG_RETENTION_DAYS=-1
@@ -254,7 +255,7 @@ esac
 run_stub SERVER_HOSTNAME='Christmas Dust2'
 args=$(cat "${WORK_DIR}/args")
 case "${args}" in
-    *"+exec server.cfg +localinfo sk_hostname Christmas Dust2 +hostname Christmas Dust2"*) ;;
+    *'+exec server.cfg +localinfo sk_hostname "Christmas Dust2" +hostname "Christmas Dust2"'*) ;;
     *) printf 'Expected SERVER_HOSTNAME after server.cfg, got: %s\n' "${args}" >&2; exit 1 ;;
 esac
 

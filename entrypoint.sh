@@ -183,6 +183,12 @@ validate_server_hostname() {
         echo "[entrypoint] SERVER_HOSTNAME must be 1 to 63 letters, digits, spaces and []()|#!.,:@&+_- (no quotes, semicolons or control characters)" >&2
         exit 1
     fi
+    # hlds_run splits its arguments on whitespace and the engine joins them
+    # with one space, so a run of spaces would reach the server as one.
+    if [[ "${value}" == *"  "* ]]; then
+        echo "[entrypoint] SERVER_HOSTNAME must not have two spaces in a row" >&2
+        exit 1
+    fi
 }
 
 # The URL reaches the HLDS console, so it may hold nothing the console treats
@@ -482,10 +488,14 @@ fi
 
 # After every exec of server.cfg. The mode plugin reads sk_hostname and sets
 # hostname again once that file (and the mode cfg) have run, because those
-# files set hostname and they run on every map.
+# files set hostname and they run on every map. The quotes are part of the
+# argument, as with FASTDL_URL: hlds_run re-splits its arguments on
+# whitespace and the engine joins them into one command line, where an
+# unquoted title is several words (localinfo then refuses it) and " +word"
+# starts another console command.
 HOSTNAME_ARGS=()
 if [[ -n "${SERVER_HOSTNAME}" ]]; then
-    HOSTNAME_ARGS=(+localinfo sk_hostname "${SERVER_HOSTNAME}" +hostname "${SERVER_HOSTNAME}")
+    HOSTNAME_ARGS=(+localinfo sk_hostname "\"${SERVER_HOSTNAME}\"" +hostname "\"${SERVER_HOSTNAME}\"")
 fi
 
 # After the cfg execs, so a file cannot clear a token or a match password.
