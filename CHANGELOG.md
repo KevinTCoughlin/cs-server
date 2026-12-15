@@ -17,6 +17,9 @@
 - **Idle checks confirm an empty server twice.** `cs-server-restart`, `cs-reboot-if-idle` and `cs-server-update` query A2S twice, a few seconds apart, and continue only when both samples report zero humans. A map change can report one human for a moment; that defers the pass. The idle-reboot port list also includes `27017`, which is ignored when nothing is listening
 - **An already-installed test server joins the rollout.** A later bootstrap adds `cs-server-test <port> channel=main` to an existing `update.units` when `cs-server-test.container` is on disk, not only when this run passes `--test-server`. The stable line is still not rewritten
 
+### Changed
+- Bumped the AMX Mod X pin from build 5490 to 5491, which the version check flagged on 2026-12-14. The same build number is the base package and the per-game packages (`cstrike`, `dod`, `tfc`)
+
 ## [1.6.0] - 2026-12-06
 
 ### Changed
