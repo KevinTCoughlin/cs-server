@@ -177,6 +177,11 @@ if [[ -n "${SERVER_HOSTNAME}" && ! "${SERVER_HOSTNAME}" =~ ${HOSTNAME_RE} ]]; th
     printf '[error] Invalid SERVER_HOSTNAME: %s (1 to 63 letters, digits, spaces and []()|#!.,:@&+_-)\n' "${SERVER_HOSTNAME}" >&2
     exit 1
 fi
+# The entrypoint refuses a run of spaces: HLDS would get one space there.
+if [[ "${SERVER_HOSTNAME}" == *"  "* ]]; then
+    printf '[error] Invalid SERVER_HOSTNAME: %s (two spaces in a row)\n' "${SERVER_HOSTNAME}" >&2
+    exit 1
+fi
 MAP_OVERRIDE="${CS_MAP:-}"
 CYCLE_OVERRIDE="${CS_MAPCYCLE:-}"
 NAME_RE='^[A-Za-z0-9_][A-Za-z0-9_.-]*$'

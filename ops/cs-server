@@ -211,14 +211,49 @@ render_plist() {
         template="com.kevintcoughlin.cs-server.friday.plist"
     fi
     mkdir -p "${LA_DIR}" "${LOGS}"
-    sed -e "s#__REPO__#${REPO}#g" \
-        -e "s#__HOME__#${HOME}#g" \
-        -e "s#__LABEL__#${label}#g" \
-        -e "s#__LOGS__#${LOGS}#g" \
-        -e "s#__PORT__#${PORT}#g" \
-        -e "s#__INSTANCE__#${INSTANCE}#g" \
-        -e "s#__NAME__#${NAME}#g" \
-        "${REPO}/ops/launchd/${template}" > "${LA_DIR}/${label}.plist"
+    # Literal text, XML-escaped. The paths are the checkout and HOME: a sed
+    # replacement would read & as the match and # or \ as syntax, and the
+    # plist needs &amp; and &lt; for a path such as ~/Code/R&D.
+    PLIST_REPO="${REPO}" PLIST_HOME="${HOME}" PLIST_LABEL="${label}" \
+        PLIST_LOGS="${LOGS}" PLIST_PORT="${PORT}" PLIST_INSTANCE="${INSTANCE}" \
+        PLIST_NAME="${NAME}" LC_ALL=C awk '
+        function esc(s) {
+            gsub(/&/, "\\&amp;", s)
+            gsub(/</, "\\&lt;", s)
+            gsub(/>/, "\\&gt;", s)
+            # An XML parser reads a raw carriage return as a newline.
+            gsub(/\r/, "\\&#13;", s)
+            return s
+        }
+        BEGIN {
+            n = split("REPO HOME LABEL LOGS PORT INSTANCE NAME", keys, " ")
+            for (k = 1; k <= n; k++) {
+                v = ENVIRON["PLIST_" keys[k]]
+                # XML 1.0 has no way to write the other control characters.
+                if (v ~ /[\001-\010\013\014\016-\037]/) {
+                    print "error: " keys[k] " has a control character a plist cannot hold: " v > "/dev/stderr"
+                    exit 1
+                }
+                vals[k] = esc(v)
+            }
+        }
+        {
+            line = $0
+            for (k = 1; k <= n; k++) {
+                key = "__" keys[k] "__"
+                out = ""
+                while ((i = index(line, key)) > 0) {
+                    out = out substr(line, 1, i - 1) vals[k]
+                    line = substr(line, i + length(key))
+                }
+                line = out line
+            }
+            print line
+        }
+    ' "${REPO}/ops/launchd/${template}" > "${LA_DIR}/${label}.plist" || {
+        rm -f "${LA_DIR}/${label}.plist"
+        die "could not write ${LA_DIR}/${label}.plist"
+    }
     plutil -lint "${LA_DIR}/${label}.plist" >/dev/null
 }
 

@@ -191,12 +191,16 @@ maps_sidecar_allows() {
 }
 
 # Print one relative path per line. Symlinks that leave the tree are dropped.
+# find hands over NUL-separated names: a name with a newline in it would
+# otherwise come out as two paths that do not exist. Such a name is printed
+# with the newline as "?", which maps_valid_rel refuses.
 maps_list_host() {
     local host=$1 path rel resolved
     [[ -d "${host}" ]] || return 0
-    while IFS= read -r path; do
+    while IFS= read -r -d '' path; do
         [[ -n "${path}" ]] || continue
         rel=${path#"${host}/"}
+        rel=${rel//$'\n'/?}
         if [[ -L "${path}" ]]; then
             resolved=$(readlink -f "${path}" 2>/dev/null || true)
             case "${resolved}" in
@@ -205,7 +209,7 @@ maps_list_host() {
             esac
         fi
         printf '%s\n' "${rel}"
-    done < <(find "${host}" -mindepth 1 \( -type f -o -type l \) -print | LC_ALL=C sort)
+    done < <(find "${host}" -mindepth 1 \( -type f -o -type l \) -print0 | LC_ALL=C sort -z)
 }
 
 maps_require_host() {
@@ -568,6 +572,10 @@ maps_volume_block() {
             maps/*.bsp) ;;
             *) continue ;;
         esac
+        # The same rule as the file mounts above: a name they skipped gets
+        # no mesh either. Its nav line would carry the same characters (a %
+        # that systemd reads as a specifier, a space, a quote).
+        maps_valid_rel "${rel}" || continue
         name=$(maps_name_of "${rel##*/}")
         [[ -n "${name}" ]] || continue
         if [[ -f "${host}/maps/${name}.nav" ]]; then

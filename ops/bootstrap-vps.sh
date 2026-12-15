@@ -452,6 +452,18 @@ validate() {
     if [[ "${ALLOW_USERS_EXPLICIT}" == "1" ]]; then
         validate_allow_users_syntax "${ALLOW_USERS}"
     fi
+    # One calendar expression for the update timer's OnCalendar= line. A
+    # newline would add lines to the timer unit (Unit=, another section).
+    if [[ -n "${CS_UPDATE_CALENDAR:-}" ]]; then
+        local calendar_re='^[A-Za-z0-9 *:,./~_+-]{1,200}$'
+        if [[ ! "${CS_UPDATE_CALENDAR}" =~ ${calendar_re} ]]; then
+            error "Invalid CS_UPDATE_CALENDAR: ${CS_UPDATE_CALENDAR@Q} (one systemd calendar expression, e.g. '*-*-* 04:15:00 America/Los_Angeles')"
+        fi
+        if command -v systemd-analyze >/dev/null 2>&1 &&
+            ! systemd-analyze calendar "${CS_UPDATE_CALENDAR}" >/dev/null 2>&1; then
+            error "Invalid CS_UPDATE_CALENDAR: ${CS_UPDATE_CALENDAR@Q} (systemd-analyze calendar refused it)"
+        fi
+    fi
     if [[ ! "${SSH_REVERT_AFTER}" =~ ^[1-9][0-9]*(s|min|h)$ ]]; then
         error "Invalid CS_SSH_REVERT_AFTER: ${SSH_REVERT_AFTER} (expected 5min, 30s, or 1h)"
     fi
@@ -1945,8 +1957,10 @@ install_update() {
         "${unit}" "${home}/.config/systemd/user/cs-server-update.service"
     dest="${home}/.config/systemd/user/cs-server-update.timer"
     if [[ -n "${CS_UPDATE_CALENDAR:-}" ]]; then
-        awk -v cal="${CS_UPDATE_CALENDAR}" '
-            /^OnCalendar=/ { print "OnCalendar=" cal; next }
+        # ENVIRON, not -v: awk -v would turn a backslash sequence into a
+        # character.
+        CAL="${CS_UPDATE_CALENDAR}" awk '
+            /^OnCalendar=/ { print "OnCalendar=" ENVIRON["CAL"]; next }
             { print }
         ' "${timer}" > "${dest}"
         chown "${DEPLOY_USER}:${DEPLOY_USER}" "${dest}"
