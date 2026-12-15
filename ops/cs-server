@@ -234,21 +234,25 @@ render_plist() {
                     print "error: " keys[k] " has a control character a plist cannot hold: " v > "/dev/stderr"
                     exit 1
                 }
-                vals[k] = esc(v)
+                vals[keys[k]] = esc(v)
             }
         }
+        # One pass, left to right: text that came from a value is never
+        # read again, so a path containing __LOGS__ stays as it is.
         {
             line = $0
-            for (k = 1; k <= n; k++) {
-                key = "__" keys[k] "__"
-                out = ""
-                while ((i = index(line, key)) > 0) {
-                    out = out substr(line, 1, i - 1) vals[k]
-                    line = substr(line, i + length(key))
+            out = ""
+            while (match(line, /__[A-Z]+__/)) {
+                key = substr(line, RSTART + 2, RLENGTH - 4)
+                out = out substr(line, 1, RSTART - 1)
+                if (key in vals) {
+                    out = out vals[key]
+                } else {
+                    out = out substr(line, RSTART, RLENGTH)
                 }
-                line = out line
+                line = substr(line, RSTART + RLENGTH)
             }
-            print line
+            print out line
         }
     ' "${REPO}/ops/launchd/${template}" > "${LA_DIR}/${label}.plist" || {
         rm -f "${LA_DIR}/${label}.plist"

@@ -414,6 +414,8 @@ check_plist 'R&D'
 check_plist 'a#b'
 check_plist 'x\1y'
 check_plist 'p<q>'
+check_plist 'my--projects'
+check_plist 'x__LOGS__y'
 check_plist $'cr\rlf\ntab\t'
 check_plist $'bell\a'
 for ((i = 0; i < ITERATIONS / 3 + 1; i++)); do

@@ -4,9 +4,11 @@
   Nipper Friday schedule for the Apple `container` server: runs
   `scripts/mode.sh container auto` on Friday 17:00 and Saturday 04:00 local
   time. Rendered into ~/Library/LaunchAgents by `cs-server friday enable`.
-  Placeholders (__REPO__ __HOME__ __LABEL__ __LOGS__ __NAME__) are
-  substituted there. A named instance gets its own label, and
-  CS_CONTAINER_NAME selects that server's container.
+  The placeholders (REPO HOME LABEL LOGS NAME, each between double
+  underscores) are substituted there; none is written in this comment,
+  because a path with two hyphens in a row cannot go inside one. A named
+  instance gets its own label, and CS_CONTAINER_NAME selects that
+  server's container.
 
   launchd runs a missed calendar job once on wake; that's safe because `auto`
   picks the mode from the current time and the plugin ignores a switch to the

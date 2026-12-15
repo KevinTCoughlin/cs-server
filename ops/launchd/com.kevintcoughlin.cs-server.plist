@@ -3,10 +3,12 @@
 <!--
   launchd agent for the CS 1.6 server under Apple `container` (macOS
   counterpart of quadlet/scoutzknivez.container). Rendered into
-  ~/Library/LaunchAgents by `ops/cs-server install`. Placeholders
-  (__REPO__ __HOME__ __LABEL__ __LOGS__ __PORT__ __INSTANCE__) are
-  substituted there. A named instance gets its own label and log directory;
-  CS_INSTANCE and CS_PORT are stored here so `serve` starts that server.
+  ~/Library/LaunchAgents by `ops/cs-server install`. The placeholders
+  (REPO HOME LABEL LOGS PORT INSTANCE, each between double underscores)
+  are substituted there; none is written in this comment, because a path
+  with two hyphens in a row cannot go inside one. A named instance gets
+  its own label and log directory; CS_INSTANCE and CS_PORT are stored
+  here so `serve` starts that server.
 
   KeepAlive restarts only on a non-zero exit (crash, killed VM), so a
   graceful `cs-server stop` / `container stop` stays stopped.
