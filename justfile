@@ -26,6 +26,10 @@ default:
 build:
     {{ if ENGINE == "container" { CTR_BUILD } else { "podman compose build" } }}
 
+# Build and check a rootless Podman candidate without starting HLDS
+podman-candidate:
+    bash scripts/podman-candidate.sh
+
 # Build and start server
 up:
     {{ if ENGINE == "container" { CTR_BUILD + " && " + CTR_RUN + " " + IMAGE } else { "podman compose up --build" } }}
