@@ -268,13 +268,13 @@ RUN --mount=type=bind,source=scripts/i386-compat.sh,target=/usr/local/src/cs-ser
     --mount=type=bind,source=scripts/i386-qemu-shim.c,target=/usr/local/src/cs-server/i386-qemu-shim.c \
     bash /usr/local/src/cs-server/i386-compat.sh install busybox-static \
     && rm -rf /var/lib/apt/lists/* \
-              /var/cache/apt/archives/* \
-              /var/log/dpkg.log \
-              /var/log/apt \
-              /var/log/bootstrap.log \
-              /var/log/alternatives.log \
-              /tmp/* \
-              /var/tmp/* \
+        /var/cache/apt/archives/* \
+        /var/log/dpkg.log \
+        /var/log/apt \
+        /var/log/bootstrap.log \
+        /var/log/alternatives.log \
+        /tmp/* \
+        /var/tmp/* \
     && (find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null || true)
 
 # Fixed uid/gid so bind-mount ownership is deterministic under rootless Podman
@@ -416,19 +416,19 @@ RUN . /usr/local/share/cs-server/game.env && \
     mv "${amx}/configs/users.ini" /usr/local/share/cs-server/users.ini && \
     chmod 644 /usr/local/share/cs-server/users.ini && \
     rm -rf "${amx}/logs" "${cs}/logs" && \
-    ln -s /hlds/state/banned.cfg            "${cs}/banned.cfg" && \
-    ln -s /hlds/state/listip.cfg            "${cs}/listip.cfg" && \
-    ln -s /hlds/state/logs                  "${cs}/logs" && \
-    ln -s /hlds/state/amxmodx/users.ini     "${amx}/configs/users.ini" && \
+    ln -s /hlds/state/banned.cfg "${cs}/banned.cfg" && \
+    ln -s /hlds/state/listip.cfg "${cs}/listip.cfg" && \
+    ln -s /hlds/state/logs "${cs}/logs" && \
+    ln -s /hlds/state/amxmodx/users.ini "${amx}/configs/users.ini" && \
     ln -s /hlds/state/amxmodx/cmdaccess.ini "${amx}/configs/cmdaccess.ini" && \
-    ln -s /hlds/state/amxmodx/logs          "${amx}/logs" && \
+    ln -s /hlds/state/amxmodx/logs "${amx}/logs" && \
     { [ -z "${GAME_STATS}" ] || ln -s "/hlds/state/amxmodx/${GAME_STATS}" "${amx}/data/${GAME_STATS}"; } && \
-    ln -s /hlds/state/amxmodx/vault.ini     "${amx}/data/vault.ini" && \
-    ln -s /hlds/state/amxmodx/vault         "${amx}/data/vault" && \
-    ln -s /hlds/state/amxmodx/records       "${amx}/data/records" && \
-    ln -s /hlds/state/amxmodx/zones         "${amx}/data/zones" && \
-    ln -s /tmp/hlds-runtime                 /hlds/.runtime && \
-    ln -s /hlds/.runtime/metrics.prom       "${amx}/data/metrics.prom" && \
+    ln -s /hlds/state/amxmodx/vault.ini "${amx}/data/vault.ini" && \
+    ln -s /hlds/state/amxmodx/vault "${amx}/data/vault" && \
+    ln -s /hlds/state/amxmodx/records "${amx}/data/records" && \
+    ln -s /hlds/state/amxmodx/zones "${amx}/data/zones" && \
+    ln -s /tmp/hlds-runtime /hlds/.runtime && \
+    ln -s /hlds/.runtime/metrics.prom "${amx}/data/metrics.prom" && \
     if [ "${GAME_BOTS}" = 1 ]; then \
         for bsp in "${cs}"/maps/*.bsp; do \
             nav="${bsp%.bsp}.nav"; \

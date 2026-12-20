@@ -441,13 +441,17 @@ connect <your-lan-ip>:27015
 #### Local candidate image check
 
 On Linux, run `just podman-candidate` as a rootless Podman user from a
-clean checkout. It builds the default Counter-Strike image, then checks that
-the engine, entrypoint, and game files are packaged. It does not start HLDS.
+clean checkout. It builds with `GAME=cstrike` and `MAP_POLICY=cleared`, then
+checks the packaged engine, entrypoint, and game files without starting HLDS.
 Dependency downloads (including SteamCMD) use a private build network; the
 smoke has no network, published ports, or mounts. It uses an untagged image in
 a separate local store at `${XDG_CACHE_HOME:-$HOME/.cache}/cs-server-podman-candidate`.
 Build layers stay in that store for future runs. No Quadlet or Compose units
 are used. This does not check server startup or gameplay.
+
+Use an absolute, user-owned cache directory without symlinks. Runs sharing
+a store wait for each other with `flock`. To test the wrapper without
+Podman or downloads, run `bash tests/podman_candidate_test.sh`.
 
 ### Windows (WSL2)
 
