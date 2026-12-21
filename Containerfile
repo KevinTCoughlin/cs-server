@@ -111,8 +111,6 @@ RUN curl -fsSL "https://github.com/rehlds/ReHLDS/releases/download/${REHLDS_VERS
        /tmp/rehlds/bin/linux32/filesystem_stdio.so \
        /tmp/rehlds/bin/linux32/demoplayer.so \
        . && \
-    patchelf --clear-execstack engine_i486.so && \
-    patchelf --clear-execstack core.so && \
     rm -rf /tmp/rehlds /tmp/rehlds.zip
 
 # --- ReGameDLL_CS (game DLL replacement; Counter-Strike and Condition Zero) ---
@@ -219,6 +217,12 @@ RUN --mount=type=bind,source=scripts/build-regamedll.sh,target=/usr/local/src/cs
         "${REGAMEDLL_VERSION}" \
         "/hlds/${GAME}/dlls/cs.so" \
         /usr/local/src/cs-server/regamedll-nav-openlist.patch
+
+# Sweep every ELF binary and shared library in /hlds for executable stacks
+# (PT_GNU_STACK RWE): if any dlopen'd .so requests one, ld.so either makes
+# the process stack executable or refuses to load it on newer glibc.
+RUN --mount=type=bind,source=scripts/harden-elf.sh,target=/usr/local/src/cs-server/harden-elf.sh \
+    bash /usr/local/src/cs-server/harden-elf.sh /hlds
 
 # The builder stage ends here: /hlds is the ~1 GB engine + game payload and
 # only changes with the pinned versions above, or with the ReGameDLL patch

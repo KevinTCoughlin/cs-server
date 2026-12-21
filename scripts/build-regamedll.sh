@@ -103,7 +103,11 @@ grep -q -F 'unsigned int m_openMarker = 0;' \
 
 log "building ${version} ($(nproc) jobs)"
 CC=i686-linux-gnu-gcc CXX=i686-linux-gnu-g++ \
-    cmake -DUSE_STATIC_LIBSTDC=ON -S "${src}" -B "${src}/build"
+    cmake -DUSE_STATIC_LIBSTDC=ON \
+        -DCMAKE_C_FLAGS="-fstack-protector-strong" \
+        -DCMAKE_CXX_FLAGS="-fstack-protector-strong" \
+        -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,relro,-z,now" \
+        -S "${src}" -B "${src}/build"
 cmake --build "${src}/build" --parallel "$(nproc)"
 
 built=${src}/build/regamedll/cs.so

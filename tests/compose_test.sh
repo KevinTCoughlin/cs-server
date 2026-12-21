@@ -74,7 +74,7 @@ for want in 'container_name: cs-server-b' 'target: 27016' 'published: "27016"' '
     fi
 done
 output=$("${COMPOSE[@]}" config)
-for want in 'container_name: scoutzknivez' 'published: "27015"' 'name: cs-server-state'; do
+for want in 'container_name: scoutzknivez' 'published: "27015"' 'name: cs-server-state' 'pids_limit: 128' 'noexec,nosuid,nodev'; do
     if ! grep -qF -- "${want}" <<<"${output}"; then
         printf 'default compose instance: expected "%s"\n' "${want}" >&2
         exit 1
