@@ -33,7 +33,7 @@ sub metrics {
     my $body = '';
     my $up   = 0;
     my @stat = stat $file;
-    if (@stat && time - $stat[9] <= $stale && open my $fh, '<', $file) {
+    if (@stat && -f $file && $stat[7] <= 1048576 && time - $stat[9] <= $stale && open my $fh, '<', $file) {
         local $/;
         $body = <$fh> // '';
         close $fh;
@@ -47,13 +47,18 @@ sub metrics {
 
 while (1) {
     my $client = $server->accept or next;
-    # A client that connects and sends nothing must not hold the endpoint.
+    # A client that connects and sends nothing or an unbounded line must not hold/OOM the endpoint.
     my $request = eval {
         local $SIG{ALRM} = sub { die "timeout\n" };
         alarm 5;
-        my $line = <$client>;
+        my $buf = '';
+        while (length($buf) < 4096) {
+            my $n = sysread($client, $buf, 4096 - length($buf), length($buf));
+            last if !defined($n) || $n == 0 || index($buf, "\n") >= 0;
+        }
         alarm 0;
-        $line;
+        $buf =~ s/\r?\n.*//s;
+        length($buf) ? $buf : undef;
     };
     alarm 0;
     my ($status, $type, $body) = ('404 Not Found', 'text/plain', "not found\n");
@@ -66,6 +71,7 @@ while (1) {
         next;
     }
     print {$client} "HTTP/1.0 $status\r\nContent-Type: $type\r\nContent-Length: "
-        . length($body) . "\r\nConnection: close\r\n\r\n$body";
+        . length($body)
+        . "\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$body";
     close $client;
 }

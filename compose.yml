@@ -52,11 +52,13 @@ services:
     # to /tmp (console FIFO).
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+      - /dev/shm:rw,noexec,nosuid,nodev,size=64m
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    pids_limit: 128
     mem_limit: 512m
     cpus: 2.0
     stop_grace_period: 50s

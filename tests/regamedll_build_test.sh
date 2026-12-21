@@ -152,6 +152,8 @@ assert_contains "initializes the CSSDK submodule" "$(cat "${LOG}/git")" \
     "submodule update --init"
 assert_contains "applies the nav patch" "$(cat "${LOG}/git")" "apply ${PATCH}"
 assert_contains "links libstdc++ in" "$(cat "${LOG}/cmake")" "-DUSE_STATIC_LIBSTDC=ON"
+assert_contains "enables stack protector" "$(cat "${LOG}/cmake")" "-fstack-protector-strong"
+assert_contains "enables full RELRO" "$(cat "${LOG}/cmake")" "-Wl,-z,relro,-z,now"
 assert_contains "builds in parallel" "$(cat "${LOG}/cmake")" "--parallel 2"
 assert_eq "apt is skipped when the toolchain is already there" "" "$(cat "${LOG}/apt")"
 assert_eq "installs the built cs.so" "7f454c46" \

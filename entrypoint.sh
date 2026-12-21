@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: 2026 Kevin T. Coughlin
 # shellcheck disable=SC2329 # Signal/EXIT traps invoke these functions indirectly.
 set -euo pipefail
+umask 027
 
 # Which game this image runs: its row of scripts/game-env.sh, written at
 # build. Not a run-time setting; an image holds one game.

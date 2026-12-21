@@ -16,7 +16,18 @@ PORT="${PORT:-27015}"
 # With SERVER_IP the engine binds that address only, not loopback.
 HOST="${SERVER_IP:-127.0.0.1}"
 
-grep -qs hlds_linux /proc/[0-9]*/comm || exit 1
+PROC_ROOT="${HLDS_PROC_ROOT:-/proc}"
+
+found=0
+for comm in "${PROC_ROOT}"/[0-9]*/comm; do
+    [[ -r "${comm}" ]] || continue
+    IFS= read -r name < "${comm}" 2>/dev/null || continue
+    if [[ "${name}" == "hlds_linux" ]]; then
+        found=1
+        break
+    fi
+done
+[[ "${found}" -eq 1 ]] || exit 1
 
 exec 3<>"/dev/udp/${HOST}/${PORT}" || exit 1
 printf '\377\377\377\377i' >&3 || exit 1
