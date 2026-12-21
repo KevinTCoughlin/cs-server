@@ -128,9 +128,10 @@ printf 'climb\n' > "${WORK}/pub/maps/kz_man_everest.bsp"
 printf 'surf\n' > "${WORK}/pub/maps/surf_ski_5.bsp"
 printf 'yes\n' > "${WORK}/pub/maps/cleared_one.bsp"
 printf 'secret\n' > "${WORK}/pub/sound/secret.wav"
+printf "host\n" > "${WORK}/pub/cstrike.wad"
 printf 'public\n' > "${WORK}/pub/sound/public.wav"
 printf '%s\n' \
-    $'cleared_one\thttps://example.invalid/c\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ttest\ttest\tsound/public.wav\tyes' \
+    $'cleared_one\thttps://example.invalid/c\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ttest\ttest\tsound/public.wav,cstrike.wad\tyes' \
     $'kz_man_everest\thttps://example.invalid/k\tbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\ttest\ttest\tsound/secret.wav\tno' \
     > "${WORK}/manifest.tsv"
 
@@ -146,6 +147,7 @@ stage=$(
 [[ "${stage}" == "${WORK}/stage/fastdl-root" ]] || fail "stage root: ${stage}"
 [[ -f "${stage}/cstrike/maps/scoutzknivez.bsp" ]] || fail "baked map missing from the serve tree"
 [[ -f "${stage}/cstrike/cstrike.wad" ]] || fail "baked wad missing from the serve tree"
+[[ $(cat "${stage}/cstrike/cstrike.wad") == wad ]] || fail "host wad replaced the baked wad"
 [[ -f "${stage}/cstrike/maps/cleared_one.bsp" ]] || fail "fastdl=yes host map was not served"
 [[ -f "${stage}/cstrike/sound/public.wav" ]] || fail "extra of a cleared map was not served"
 [[ ! -e "${stage}/cstrike/maps/kz_man_everest.bsp" ]] || fail "fastdl=no climb map was served"

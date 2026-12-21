@@ -475,11 +475,6 @@ maps_stage_fastdl() {
             ln -s "${HLDS_ROOT:-/hlds}/${GAME:-cstrike}/${dir}" "${MAPS_STAGE}/${GAME:-cstrike}/${dir}"
         fi
     done
-    while IFS= read -r rel; do
-        maps_valid_rel "${rel}" || continue
-        maps_sidecar_allows "${rel}" || continue
-        maps_add_host_file "${rel}"
-    done < <(maps_list_host "${MAPS_LOCAL}")
 
     shopt -s nullglob
     for wad in "${HLDS_ROOT:-/hlds}/${GAME:-cstrike}"/*.wad; do
@@ -487,6 +482,13 @@ maps_stage_fastdl() {
         ln -s "${wad}" "${MAPS_STAGE}/${GAME:-cstrike}/${wad##*/}"
     done
     shopt -u nullglob
+
+    while IFS= read -r rel; do
+        maps_valid_rel "${rel}" || continue
+        maps_sidecar_allows "${rel}" || continue
+        maps_add_host_file "${rel}"
+    done < <(maps_list_host "${MAPS_LOCAL}")
+
     printf '%s\n' "${MAPS_STAGE}"
 }
 
