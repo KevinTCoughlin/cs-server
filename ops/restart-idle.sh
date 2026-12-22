@@ -503,6 +503,7 @@ run_checks() {
         restart_server "${name}" || rc=$?
         case "${rc}" in
             0)
+                mkdir -p "$(state_dir)"
                 printf 'restarted %s\n' "${now}" >"$(stamp_path "${name}")"
                 log "${name} ${host}:${port}: 0 humans (${players} players, ${bots} bots); restarted"
                 ;;
