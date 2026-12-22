@@ -27,7 +27,9 @@ def ask():
     try:
         sock.sendto(Q, (host, port))
         data, _ = sock.recvfrom(4096)
-        if data[4:5] == b"A":  # challenge: repeat the query with the 4 bytes appended
+        if data[:4] == b"\xff\xff\xff\xff" and data[4:5] == b"A":  # challenge: repeat the query with the 4 bytes appended
+            if len(data) < 9:
+                raise ValueError("short challenge reply")
             sock.sendto(Q + data[5:9], (host, port))
             data, _ = sock.recvfrom(4096)
         return data
@@ -61,13 +63,17 @@ try:
         if mod:
             for _ in range(2):
                 _, idx = cstr(reply, idx)
-            idx += 4 + 4 + 1 + 1  # version, size, type, dll
+            idx += 1 + 4 + 4 + 1 + 1  # null separator, version, size, type, dll
+            if idx > len(reply):
+                raise ValueError("short mod info")
         bots = reply[idx + 1] if idx + 1 < len(reply) else 0
     else:
         raise ValueError("unknown reply type %r" % kind)
+    if bots > players:
+        raise ValueError("bots %d exceed players %d" % (bots, players))
     print(
         "humans=%d players=%d bots=%d map=%s"
-        % (max(players - bots, 0), players, bots, mapname or "?")
+        % (players - bots, players, bots, mapname or "?")
     )
 except Exception as exc:
     print("unknown (%s)" % exc, file=sys.stderr)
