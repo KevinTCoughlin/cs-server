@@ -49,10 +49,12 @@ export RCLONE_CONFIG=/dev/null   # everything comes from the environment
 [[ -d "${SRC}" ]] || { echo "error: ${SRC} not found" >&2; exit 1; }
 echo "offsite: uploading archives from the last $((KEEP_DAYS + 1)) days"
 rclone copy "${SRC}" "${DEST}" --include '*.tar.gz' --max-age "$((KEEP_DAYS + 1))d" \
-    --s3-no-head --transfers 2 --checksum -v 2>&1 | grep -E 'Copied|ERROR|Transferred:.*[0-9]+ / [0-9]+' || true
+    --s3-no-head --transfers 2 --checksum -v 2>&1 \
+    | { grep -E 'Copied|ERROR|Transferred:.*[0-9]+ / [0-9]+' || [[ $? -eq 1 ]]; }
 if [[ "${PRUNE}" == "1" ]]; then
     echo "offsite: pruning objects older than ${KEEP_DAYS} days"
-    rclone delete "${DEST}" --include '*.tar.gz' --min-age "${KEEP_DAYS}d" -v 2>&1 | grep -E 'Deleted|ERROR' || true
+    rclone delete "${DEST}" --include '*.tar.gz' --min-age "${KEEP_DAYS}d" -v 2>&1 \
+        | { grep -E 'Deleted|ERROR' || [[ $? -eq 1 ]]; }
 else
     echo "offsite: not pruning (OFFSITE_PRUNE=0); the bucket's lifecycle rule expires old objects"
 fi
