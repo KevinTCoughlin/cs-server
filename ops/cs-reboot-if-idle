@@ -16,8 +16,24 @@
 # CS_PLAYERS and CS_REBOOT_REQUIRED_FILE override the helper and stamp paths
 # (tests). CS_REBOOT_ASSUME_REQUIRED=1 skips the stamp check.
 set -euo pipefail
+usage() {
+    cat <<'EOF'
+Usage:
+  cs-reboot-if-idle             reboot if needed and idle
+  cs-reboot-if-idle --dry-run   print the decision, never reboot
+  cs-reboot-if-idle --help      show this help
+EOF
+}
+
 DRY=0
-[[ "${1:-}" == "--dry-run" ]] && DRY=1
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run) DRY=1 ;;
+        -h | --help) usage; exit 0 ;;
+        *) printf 'error: unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+    esac
+    shift
+done
 PORTS="${CS_REBOOT_PORTS:-27015 27016}"
 PLAYERS="${CS_PLAYERS:-/usr/local/sbin/cs-players}"
 REQUIRED_FILE="${CS_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}"
@@ -59,16 +75,24 @@ idle_sample_gap() {
 
 # shellcheck disable=SC2086
 for port in ${PORTS}; do
-    if ! ss -uHln "sport = :${port}" | grep -q .; then
+    if ! listeners=$(ss -uHln "sport = :${port}" 2>&1); then
+        say "port ${port}: could not inspect listeners (${listeners}); not rebooting"
+        exit 0
+    fi
+    if [[ ! "${listeners}" =~ [^[:space:]] ]]; then
         continue
     fi
     for sample in 1 2; do
-        if ! out=$(${PLAYERS} 127.0.0.1 "${port}" 2>&1); then
+        if ! out=$("${PLAYERS}" 127.0.0.1 "${port}" 2>&1); then
             say "port ${port}: player count unknown (${out}); not rebooting"
             exit 0
         fi
-        humans=${out#humans=}; humans=${humans%% *}
-        if ((humans > 0)); then
+        if [[ "${out}" == *$'\n'* || ! "${out}" =~ ^humans=(0|[1-9][0-9]*)([[:blank:]]|$) ]]; then
+            say "port ${port}: player count malformed (${out}); not rebooting"
+            exit 0
+        fi
+        humans="${BASH_REMATCH[1]}"
+        if ((10#${humans} > 0)); then
             say "port ${port}: ${humans} human player(s); not rebooting"
             exit 0
         fi
