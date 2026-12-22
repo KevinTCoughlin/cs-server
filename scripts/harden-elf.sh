@@ -34,19 +34,18 @@ while IFS= read -r -d '' file; do
     checked=$((checked + 1))
 
     stack=$(patchelf --print-execstack "${file}" 2>/dev/null || true)
-    if [[ "${stack}" == *"execstack"* && "${stack}" != "no-execstack" ]]; then
-        # patchelf prints "execstack" when PT_GNU_STACK has X, "no-execstack" when NX.
-        if [[ "${stack}" == "execstack" ]]; then
-            patchelf --clear-execstack "${file}"
-            cleared=$((cleared + 1))
-            log "cleared execstack: ${file}"
-        fi
+    # patchelf prints "execstack: X" (executable), "execstack: -" (NX), or
+    # "execstack: ?" (PT_GNU_STACK absent).
+    if [[ "${stack}" == "execstack: X" ]]; then
+        patchelf --clear-execstack "${file}"
+        cleared=$((cleared + 1))
+        log "cleared execstack: ${file}"
     fi
 
     after=$(patchelf --print-execstack "${file}" 2>/dev/null || true)
-    if [[ "${after}" == "execstack" ]]; then
+    if [[ "${after}" == "execstack: X" ]]; then
         die "executable stack remains on ${file}"
     fi
-done < <(find "${ROOT}" -type f \( -name '*.so' -o -name '*.so.*' -o -perm /111 \) -print0)
+done < <(find "${ROOT}" -type f \( -name '*.so' -o -name '*.so.*' -o -perm -0100 -o -perm -0010 -o -perm -0001 \) -print0)
 
 log "verified ${checked} ELF file(s), cleared execstack on ${cleared}"
