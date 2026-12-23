@@ -33,6 +33,9 @@ case "${cmd}" in
                     "dod-server-state" "dod-server-two-state"
                 ;;
             export)
+                if [[ "${FAKE_EXPORT_FAIL:-0}" == "1" ]]; then
+                    exit 1
+                fi
                 tar -C "${FAKE_VOLUME}" -cf - .
                 ;;
             inspect)
@@ -165,6 +168,77 @@ env PATH="${STUBS}:${PATH}" CS_BACKUP_KEEP=0 CS_RUNTIME=podman \
 if [[ "${status}" -eq 0 ]]; then
     fail "CS_BACKUP_KEEP=0 should fail"
 fi
+
+# Leading zeros in CS_BACKUP_KEEP must be parsed in base 10, not octal
+# (08 would crash bash arithmetic; 010 would keep 8 copies instead of 10).
+rm -rf "${BACKUPS}"
+mkdir -p "${BACKUPS}"
+for i in $(seq -w 1 11); do
+    printf 'old\n' | gzip -c > "${BACKUPS}/cs-server-state-202001${i}T000000Z.tar.gz"
+done
+env PATH="${STUBS}:${PATH}" CALLS="${WORK}/calls" FAKE_VOLUME="${VOLUME}" \
+    CS_BACKUP_DIR="${BACKUPS}" CS_RUNTIME=podman CS_BACKUP_KEEP=010 \
+    bash "${ROOT}/ops/backup-state.sh" >/dev/null
+kept=$(find "${BACKUPS}" -maxdepth 1 -type f -name 'cs-server-state-[0-9]*.tar.gz' ! -name 'cs-server-state-lan1-*' | wc -l | tr -d ' ')
+assert_eq "CS_BACKUP_KEEP=010 keeps 10 copies (base 10, not octal 8)" "10" "${kept}"
+env PATH="${STUBS}:${PATH}" CALLS="${WORK}/calls" FAKE_VOLUME="${VOLUME}" \
+    CS_BACKUP_DIR="${BACKUPS}" CS_RUNTIME=podman CS_BACKUP_KEEP=08 \
+    bash "${ROOT}/ops/backup-state.sh" >/dev/null
+kept=$(find "${BACKUPS}" -maxdepth 1 -type f -name 'cs-server-state-[0-9]*.tar.gz' ! -name 'cs-server-state-lan1-*' | wc -l | tr -d ' ')
+assert_eq "CS_BACKUP_KEEP=08 keeps 8 copies without octal error" "8" "${kept}"
+
+# Path-traversal and empty config restore targets must be refused.
+CFG_ROOT="${WORK}/cfg-root"
+mkdir -p "${CFG_ROOT}/cs-server"
+printf 'SECRET=1\n' > "${CFG_ROOT}/cs-server/offsite.env"
+printf 'hostname "old"\n' > "${CFG_ROOT}/cs-server/server.cfg"
+mkdir -p "${WORK}/bad-cfg/other"
+printf 'x\n' > "${WORK}/bad-cfg/other/server.cfg"
+tar -C "${WORK}/bad-cfg" -czf "${WORK}/config-..-20200102T000000Z.tar.gz" other
+cp "${WORK}/config-..-20200102T000000Z.tar.gz" "${WORK}/config-.-20200102T000000Z.tar.gz"
+cp "${WORK}/config-..-20200102T000000Z.tar.gz" "${WORK}/config--20200102T000000Z.tar.gz"
+cp "${WORK}/config-..-20200102T000000Z.tar.gz" "${WORK}/config-cs-server-20200102T000000Z.tar.gz"
+
+for bad_arch in \
+    "${WORK}/config-..-20200102T000000Z.tar.gz" \
+    "${WORK}/config-.-20200102T000000Z.tar.gz" \
+    "${WORK}/config--20200102T000000Z.tar.gz"; do
+    set +e
+    output=$(env PATH="${STUBS}:${PATH}" CS_CONFIG_ROOT="${CFG_ROOT}" CS_RUNTIME=podman \
+        bash "${ROOT}/ops/backup-state.sh" --restore "${bad_arch}" 2>&1)
+    status=$?
+    set -e
+    expect_die "refuse traversal config archive ${bad_arch##*/}" "Refusing volume name"
+done
+
+# Config archive missing the expected top-level directory must fail cleanly
+# without leaking temp files or offsite.env copies in TMPDIR.
+CFG_TMP="${WORK}/cfg-tmp"
+mkdir -p "${CFG_TMP}"
+set +e
+output=$(env PATH="${STUBS}:${PATH}" TMPDIR="${CFG_TMP}" CS_CONFIG_ROOT="${CFG_ROOT}" CS_RUNTIME=podman \
+    bash "${ROOT}/ops/backup-state.sh" --restore "${WORK}/config-cs-server-20200102T000000Z.tar.gz" 2>&1)
+status=$?
+set -e
+expect_die "config archive missing top-level dir" "does not contain cs-server/"
+leftovers=$(find "${CFG_TMP}" -mindepth 1 | wc -l | tr -d ' ')
+assert_eq "failed config restore leaves no temp files or offsite.env copies" "0" "${leftovers}"
+assert_eq "failed config restore keeps offsite.env intact" "SECRET=1" "$(cat "${CFG_ROOT}/cs-server/offsite.env")"
+
+# Failed volume export must remove its temp file and .partial archive.
+FAIL_BACKUPS="${WORK}/fail-backups"
+FAIL_TMP="${WORK}/fail-tmp"
+mkdir -p "${FAIL_BACKUPS}" "${FAIL_TMP}"
+set +e
+output=$(env PATH="${STUBS}:${PATH}" TMPDIR="${FAIL_TMP}" CALLS="${WORK}/calls" \
+    FAKE_VOLUME="${VOLUME}" FAKE_EXPORT_FAIL=1 \
+    CS_BACKUP_DIR="${FAIL_BACKUPS}" CS_STATE_VOLUME="cs-server-state" CS_RUNTIME=podman \
+    bash "${ROOT}/ops/backup-state.sh" 2>&1)
+status=$?
+set -e
+expect_die "failed volume export exits non-zero" "Could not archive"
+leftovers=$(find "${FAIL_BACKUPS}" "${FAIL_TMP}" -mindepth 1 | wc -l | tr -d ' ')
+assert_eq "failed volume export leaves no partial or temp files" "0" "${leftovers}"
 
 # Docker hosts the game, and Podman is also on PATH. CS_RUNTIME must win.
 BOTH="${WORK}/both"
