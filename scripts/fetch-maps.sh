@@ -101,6 +101,15 @@ place_staged_extras() {
 die() { echo "[fetch-maps] error: $*" >&2; exit 1; }
 log() { echo "[fetch-maps] $*"; }
 
+CURRENT_WORK=""
+cleanup_work() {
+    if [[ -n "${CURRENT_WORK}" ]]; then
+        rm -rf "${CURRENT_WORK}"
+        CURRENT_WORK=""
+    fi
+}
+trap cleanup_work EXIT
+
 # First four bytes as hex, e.g. 504b0304 for a zip.
 magic() {
     local bytes
@@ -175,8 +184,7 @@ fetch_one() {
 
     file=$(download "${name}" "${url}" "${sum}")
     work=$(mktemp -d)
-    # shellcheck disable=SC2064 # expand now: work is local
-    trap "rm -rf '${work}'" RETURN
+    CURRENT_WORK="${work}"
 
     kind=$(magic "${file}")
     if [[ "${kind}" == "504b0304" ]]; then
@@ -235,6 +243,7 @@ fetch_one() {
         mkdir -p "${DEST}"
         cp "${file}" "${DEST}/${name}.bsp"
     fi
+    cleanup_work
     log "${name}: ok"
 }
 
@@ -243,7 +252,7 @@ fetch_one() {
 count=0
 # Split on a non-whitespace separator: with IFS=tab, `read` folds an empty
 # column away and shifts the rest of the row left.
-while IFS= read -r row; do
+while IFS= read -r row || [[ -n "${row}" ]]; do
     IFS=$'\037' read -r name url sum license _attribution extras _fastdl _hostdl <<< "${row//$'\t'/$'\037'}"
     [[ -z "${name}" || "${name}" == \#* ]] && continue
     wanted "${name}" "$@" || continue
