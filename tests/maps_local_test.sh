@@ -41,6 +41,12 @@ cmp -s "${ROOT}/quadlet/cs-server-movement.container" "${WORK}/game.container" |
 cmp -s "${ROOT}/quadlet/cs-fastdl-movement.container" "${WORK}/fastdl.container" ||
     fail "install-unit changed the committed FastDL unit"
 
+printf '[Container]\nReadOnly=false\n' > "${WORK}/no-anchor.container"
+if bash "${SCRIPT}" install-unit --fastdl "${WORK}/no-anchor.container" >"${WORK}/no-anchor.log" 2>&1; then
+    fail "install-unit reported success without an insertion point"
+fi
+assert_contains "missing insertion point is diagnosed" "$(cat "${WORK}/no-anchor.log")" "no place to put"
+
 # A unit that predates the block gains it in front of the state volume,
 # and Image= is left alone.
 cat > "${WORK}/old.container" <<'EOF'
