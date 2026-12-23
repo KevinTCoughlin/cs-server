@@ -382,4 +382,54 @@ assert_eq "real manifest: nothing downloaded" 0 "${count}"
 assert_contains "real manifest: validation finished" "${output}" "validated manifest entries"
 grep -q $'^de_dust2_xmas\t' "${ROOT}/maps/manifest.tsv" || fail "real manifest: de_dust2_xmas row missing"
 
+# --- Error cleanup, EOF without newline, and host nav permissions -----------
+
+# A failed fetch_one (via die/exit) must clean up its scratch work directory.
+reset
+row arena "${URL}" "${NOBSP_SUM}"
+FAIL_TMP="${WORK}/fail-tmp"
+MKTEMP_BIN="${WORK}/mktemp-bin"
+mkdir -p "${FAIL_TMP}" "${MKTEMP_BIN}"
+REAL_MKTEMP=$(command -v mktemp)
+cat > "${MKTEMP_BIN}/mktemp" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-d" ] && [ "$#" -eq 1 ]; then
+    exec "${REAL_MKTEMP}" -d "${FAIL_TMP}/tmp.XXXXXX"
+fi
+exec "${REAL_MKTEMP}" "$@"
+EOF
+chmod +x "${MKTEMP_BIN}/mktemp"
+fetch PATH="${MKTEMP_BIN}:${BIN}:${PATH}" REAL_MKTEMP="${REAL_MKTEMP}" FAIL_TMP="${FAIL_TMP}" CURL_SERVE="${FIX}/nobsp.zip"
+expect_die "failed zip cleans temp dir" "zip has no arena.bsp"
+leftovers=$(find "${FAIL_TMP}" -mindepth 1 | wc -l | tr -d ' ')
+assert_eq "failed fetch leaves no temp directories in TMPDIR" "0" "${leftovers}"
+
+# A final manifest row without a trailing newline must still be fetched.
+reset
+printf '%s\t%s\t%s\ttest-license\ttest author\t-\tno' "plain" "${URL}" "${PLAIN_SUM}" > "${MANIFEST}"
+fetch CURL_SERVE="${FIX}/plain.bsp"
+expect_ok "manifest without trailing newline"
+cmp -s "${FIX}/plain.bsp" "${TREE}/maps/plain.bsp" ||
+    fail "manifest without trailing newline: plain.bsp was not fetched"
+
+# Re-running scripts/fetch-maps-host.sh must keep placeholder nav/*.nav files
+# mode 666 so the rootless container user can still write generated nav meshes.
+reset
+mkdir -p "${TREE}/config"
+cp "${ROOT}/scripts/fetch-maps-host.sh" "${ROOT}/scripts/overlay-host-maps.sh" \
+    "${ROOT}/scripts/movement-maps.sh" "${TREE}/scripts/"
+cp "${ROOT}/config/mapcycle-climb.txt" "${ROOT}/config/mapcycle-surf.txt" \
+    "${ROOT}/config/mapcycle-movement.txt" "${TREE}/config/"
+row plain "${URL}" "${PLAIN_SUM}"
+HOST_NAV="${WORK}/host-nav"
+env PATH="${BIN}:${PATH}" FETCH_MAPS_CACHE="${CACHE}" CURL_CALLS="${CURL_CALLS}" \
+    CURL_SERVE="${FIX}/plain.bsp" MAPS_HOST="${HOST_NAV}" \
+    bash "${TREE}/scripts/fetch-maps-host.sh" plain >/dev/null
+assert_eq "first host fetch creates mode 666 nav file" "666" "$(mode_of "${HOST_NAV}/nav/plain.nav")"
+env PATH="${BIN}:${PATH}" FETCH_MAPS_CACHE="${CACHE}" CURL_CALLS="${CURL_CALLS}" \
+    CURL_SERVE="${FIX}/plain.bsp" MAPS_HOST="${HOST_NAV}" \
+    bash "${TREE}/scripts/fetch-maps-host.sh" plain >/dev/null
+assert_eq "second host fetch preserves mode 666 nav file" "666" "$(mode_of "${HOST_NAV}/nav/plain.nav")"
+assert_eq "host fetch keeps regular map files mode 644" "644" "$(mode_of "${HOST_NAV}/maps/plain.bsp")"
+
 printf 'fetch-maps tests passed\n'

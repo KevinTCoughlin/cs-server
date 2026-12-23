@@ -49,7 +49,10 @@ FETCH_MAPS_DEST="${MAPS_HOST}/maps" \
     bash "${ROOT}/scripts/fetch-maps.sh" "${names[@]}"
 
 find "${MAPS_HOST}" -type d -exec chmod 755 {} +
-find "${MAPS_HOST}" -type f -exec chmod 644 {} +
+find "${MAPS_HOST}" -path "${MAPS_HOST}/nav" -prune -o -type f -exec chmod 644 {} +
+if [[ -d "${MAPS_HOST}/nav" ]]; then
+    find "${MAPS_HOST}/nav" -maxdepth 1 -type f -name '*.nav' -exec chmod 666 {} +
+fi
 
 # A fetched bsp with no mesh gets an empty writable nav file. The game unit
 # bind-mounts it over maps/<name>.nav (mode 666: the container user writes it
