@@ -620,7 +620,7 @@ maps_install_unit() {
             }
             { print }
         ' "${file}" > "${tmp}"
-    elif grep -q '^ReadOnly=' "${file}"; then
+    elif grep -qx 'ReadOnly=true' "${file}"; then
         awk -v blockfile="${blockfile}" '
             !done && $0 == "ReadOnly=true" {
                 while ((getline line < blockfile) > 0) print line
