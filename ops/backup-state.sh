@@ -49,9 +49,10 @@ EOF
 info() { printf '[info] %s\n' "$1"; }
 error() { printf '[error] %s\n' "$1" >&2; exit 1; }
 
-if [[ ! "${KEEP}" =~ ^[0-9]+$ ]] || [[ "${KEEP}" -lt 1 ]]; then
+if [[ ! "${KEEP}" =~ ^0*[1-9][0-9]*$ ]]; then
     error "Invalid CS_BACKUP_KEEP: ${KEEP} (expected a positive integer)"
 fi
+KEEP=$((10#${KEEP}))
 
 case "${1:-}" in
     "") ACTION="backup" ;;
@@ -132,9 +133,16 @@ list_volumes() {
 }
 
 volume_ok() {
-    case "$1" in
-        "" | *[!A-Za-z0-9_.-]*) error "Refusing volume name: ${1}" ;;
-    esac
+    local name="$1" cfg=""
+    if [[ ! "${name}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+        error "Refusing volume name: ${name}"
+    fi
+    if [[ "${name}" == config-* ]]; then
+        cfg="${name#config-}"
+        if [[ ! "${cfg}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+            error "Refusing volume name: ${name}"
+        fi
+    fi
 }
 
 rotate_archives() {
@@ -154,18 +162,23 @@ rotate_archives() {
 
 write_archive() {
     local volume="$1" archive="$2" tmp="" image=""
-    tmp=$(mktemp)
     if [[ "${RUNTIME}" == "podman" ]]; then
-        podman volume export "${volume}" > "${tmp}"
-        gzip -c "${tmp}" > "${archive}.partial"
+        tmp=$(mktemp)
+        if ! podman volume export "${volume}" > "${tmp}" || ! gzip -c "${tmp}" > "${archive}.partial"; then
+            rm -f "${tmp}" "${archive}.partial"
+            error "Could not archive ${volume}"
+        fi
+        rm -f "${tmp}"
     else
         image=$(server_image)
-        ${RUNTIME} run --rm --network none --memory 128m --entrypoint tar \
+        if ! ${RUNTIME} run --rm --network none --memory 128m --entrypoint tar \
             -v "${volume}:/volume:ro" \
             "${image}" \
-            -C /volume -czf - . > "${archive}.partial"
+            -C /volume -czf - . > "${archive}.partial"; then
+            rm -f "${archive}.partial"
+            error "Could not archive ${volume}"
+        fi
     fi
-    rm -f "${tmp}"
     mv "${archive}.partial" "${archive}"
     chmod 600 "${archive}"
 }
@@ -313,12 +326,25 @@ restore_config() {
         rm -rf "${tmp}"
         error "Archive did not extract; ${dest} was not changed"
     fi
+    if [[ ! -d "${tmp}/${name}" ]]; then
+        rm -rf "${tmp}"
+        error "Archive does not contain ${name}/; ${dest} was not changed"
+    fi
     mkdir -p "${dest}"
     if [[ -f "${dest}/offsite.env" ]]; then
         saved=$(mktemp)
-        cp -a "${dest}/offsite.env" "${saved}"
+        if ! cp -a "${dest}/offsite.env" "${saved}"; then
+            rm -rf "${tmp}" "${saved}"
+            error "Could not preserve ${dest}/offsite.env; ${dest} was not changed"
+        fi
     fi
-    cp -a "${tmp}/${name}/." "${dest}/"
+    if ! cp -a "${tmp}/${name}/." "${dest}/"; then
+        if [[ -n "${saved}" ]]; then
+            mv "${saved}" "${dest}/offsite.env" || rm -f "${saved}"
+        fi
+        rm -rf "${tmp}"
+        error "Could not restore config ${name} into ${dest}"
+    fi
     if [[ -n "${saved}" ]]; then
         mv "${saved}" "${dest}/offsite.env"
     fi
