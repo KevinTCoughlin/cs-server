@@ -330,6 +330,36 @@ invoke
 [[ "${status}" -eq 0 ]] || fail "retry after a failed restart: ${output}"
 assert_contains "retry restarts" "$(cat "${RESTARTS}")" "scoutzknivez"
 
+# Fresh host: state directory does not exist yet (default XDG path and custom).
+# Must create the directory, stamp every restarted server, and skip on the next pass.
+reset_case
+fresh_home="${WORK}/fresh-home"
+rm -rf "${fresh_home}"
+mkdir -p "${fresh_home}"
+write_quadlet scoutzknivez 27015
+write_quadlet dod-server 27016
+write_info "${INFO}/27015" 0 0
+write_info "${INFO}/27016" 0 0
+touch "${UNITS}/scoutzknivez" "${UNITS}/dod-server" "${ACTIVE}/scoutzknivez" "${ACTIVE}/dod-server"
+set +e
+output=$(HOME="${fresh_home}" env -u CS_RESTART_STATE_DIR -u XDG_STATE_HOME bash "${SCRIPT}" 2>&1)
+status=$?
+set -e
+[[ "${status}" -eq 0 ]] || fail "missing default state dir should not abort restart: ${output}"
+assert_contains "fresh host restarts first server" "$(cat "${RESTARTS}")" "scoutzknivez"
+assert_contains "fresh host also restarts second server" "$(cat "${RESTARTS}")" "dod-server"
+[[ -f "${fresh_home}/.local/state/cs-server-restart/scoutzknivez-2026-11-24" ]] || fail "default state dir stamp missing for scoutzknivez"
+[[ -f "${fresh_home}/.local/state/cs-server-restart/dod-server-2026-11-24" ]] || fail "default state dir stamp missing for dod-server"
+: > "${RESTARTS}"
+set +e
+output=$(HOME="${fresh_home}" env -u CS_RESTART_STATE_DIR -u XDG_STATE_HOME bash "${SCRIPT}" 2>&1)
+status=$?
+set -e
+[[ "${status}" -eq 0 ]] || fail "second pass with newly created state dir: ${output}"
+assert_eq "second pass restarts nothing once stamped" "" "$(cat "${RESTARTS}")"
+assert_contains "second pass skips scoutzknivez" "${output}" "scoutzknivez: already restarted on 2026-11-24; skipping"
+assert_contains "second pass skips dod-server" "${output}" "dod-server: already restarted on 2026-11-24; skipping"
+
 # --- Live query, including a challenge that contains NUL ---------------------
 
 if command -v python3 >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then

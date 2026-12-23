@@ -127,6 +127,8 @@ test:
     bash tests/ops_test.sh
     bash tests/bootstrap_test.sh
     bash tests/vps_hardening_test.sh
+    bash tests/reboot_if_idle_test.sh
+    bash tests/players_and_offsite_test.sh
     bash tests/sandbox_test.sh
     bash tests/harden_elf_test.sh
     bash tests/harden_runtime_test.sh
