@@ -94,6 +94,9 @@ EOF
 cat > "${STUBS}/systemctl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "${SYSTEMCTL_LOG}"
+if [[ "${FAIL_DAEMON_RELOAD:-0}" == 1 && "$*" == *"daemon-reload"* ]]; then
+    exit 1
+fi
 exit 0
 EOF
 
@@ -167,6 +170,7 @@ run_update() {
         HEALTH_FAIL_PORT="${HEALTH_FAIL_PORT:-}" \
         FAIL_PULL="${FAIL_PULL:-0}" FAIL_PULL_MATCH="${FAIL_PULL_MATCH:-}" \
         FAIL_TAG="${FAIL_TAG:-0}" FAKE_HELD_DIGEST="${FAKE_HELD_DIGEST:-}" \
+        FAIL_DAEMON_RELOAD="${FAIL_DAEMON_RELOAD:-0}" \
         LOCAL_IMAGES="${WORK}/local-images" \
         CS_QUADLET_DIR="${QUAD}" CS_UPDATE_STATE_DIR="${STATE}" \
         CS_UPDATE_ENV="${WORK}/no-env" CS_UPDATE_UNITS="${WORK}/units" \
@@ -490,5 +494,45 @@ FAIL_TAG=1 run_update --dry-run
 assert_contains "a failed tag is logged" "${output}" "warning: could not tag ${IMG}:main as ${IMG}:sha-${SHORT}"
 assert_contains "a failed tag does not stop the rollout" "${output}" "would set"
 rm -f "${WORK}/local-images"
+
+# An invalid companion unit name in update.units is rejected up front instead
+# of leaking through process substitution in apply_image.
+printf 'scoutzknivez 27015 %s ../bad-companion\n' "${IMG}" > "${WORK}/units"
+unit_file
+run_update --dry-run
+[[ "${status}" -ne 0 ]] || fail "bad companion unit name should fail: ${output}"
+assert_contains "bad companion unit name is reported" "${output}" "bad unit name"
+assert_eq "bad companion unit name does not pull" "" "$(cat "${WORK}/podman.log")"
+
+# A rewrite_image failure on a companion restores already-rewritten units in
+# the same rollout so no unvalidated digest is left on disk.
+printf 'cs-server-movement 27016 ghcr.io/kevintcoughlin/cs-server-movement cs-fastdl-movement\n' > "${WORK}/units"
+write_unit cs-server-movement "ghcr.io/kevintcoughlin/cs-server-movement:old@${OLD}"
+printf '[Container]\nContainerName=cs-fastdl-movement\n' > "${QUAD}/cs-fastdl-movement.container"
+run_update --now
+[[ "${status}" -ne 0 ]] || fail "missing Image= in companion should fail: ${output}"
+assert_eq "primary unit restored after companion rewrite failure" \
+    "ghcr.io/kevintcoughlin/cs-server-movement:old@${OLD}" "$(image_of cs-server-movement)"
+assert_not_contains "no restart after partial rewrite failure" "$(cat "${WORK}/systemctl.log")" "restart"
+
+# A missing unit file for a second primary sharing the same image restores
+# the first primary's Quadlet file.
+printf 'scoutzknivez 27015\ncs-server-extra 27018\n' > "${WORK}/units"
+unit_file
+rm -f "${QUAD}/cs-server-extra.container"
+run_update --now
+[[ "${status}" -ne 0 ]] || fail "missing second primary unit should fail: ${output}"
+assert_eq "first primary restored after missing second unit" \
+    "ghcr.io/kevintcoughlin/cs-server:old@${OLD}" "$(image_of scoutzknivez)"
+assert_not_contains "no restart after missing second unit" "$(cat "${WORK}/systemctl.log")" "restart"
+
+# A failed systemctl daemon-reload restores rewritten unit files on disk.
+printf 'scoutzknivez 27015\n' > "${WORK}/units"
+unit_file
+FAIL_DAEMON_RELOAD=1 run_update --now
+[[ "${status}" -ne 0 ]] || fail "failed daemon-reload should fail: ${output}"
+assert_eq "unit restored after daemon-reload failure" \
+    "ghcr.io/kevintcoughlin/cs-server:old@${OLD}" "$(image_of scoutzknivez)"
+assert_not_contains "no restart after daemon-reload failure" "$(cat "${WORK}/systemctl.log")" "restart"
 
 printf 'update tests passed\n'

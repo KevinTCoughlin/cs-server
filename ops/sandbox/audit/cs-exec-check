@@ -47,10 +47,14 @@ fi
 
 # 2) Report new events since the last run.
 now=$(date +%s)
-last=$(cat "${STATE}/last" 2>/dev/null || echo $((now - 120)))
-start=$(LC_ALL=C date -d "@${last}" '+%m/%d/%y %H:%M:%S')
+last=$(cat "${STATE}/last" 2>/dev/null || true)
+if [[ ! "${last}" =~ ^[0-9]+$ ]]; then
+    last=$((now - 120))
+fi
+start_date=$(LC_ALL=C date -d "@${last}" '+%m/%d/%y')
+start_time=$(LC_ALL=C date -d "@${last}" '+%H:%M:%S')
 for key in "${KEY_PPID}" "${KEY_FAIL}"; do
-    out=$(LC_ALL=C ausearch --input-logs -k "${key}" --start "${start}" -i 2>/dev/null | grep '^type=SYSCALL' | grep -E 'syscall=(execve|execveat) ' || true)
+    out=$(LC_ALL=C ausearch --input-logs -k "${key}" --start "${start_date}" "${start_time}" -i 2>/dev/null | grep '^type=SYSCALL' | grep -E 'syscall=(execve|execveat) ' || true)
     [[ -z "${out}" ]] && continue
     n=$(printf '%s\n' "${out}" | wc -l)
     sample=$(printf '%s\n' "${out}" | head -3 | grep -o -E '(comm|exe|exit|ppid)=[^ ]+' | tr '\n' ' ')
