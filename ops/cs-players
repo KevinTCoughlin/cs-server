@@ -66,7 +66,9 @@ try:
             idx += 1 + 4 + 4 + 1 + 1  # null separator, version, size, type, dll
             if idx > len(reply):
                 raise ValueError("short mod info")
-        bots = reply[idx + 1] if idx + 1 < len(reply) else 0
+        if idx + 1 >= len(reply):
+            raise ValueError("short GoldSrc player info")
+        bots = reply[idx + 1]
     else:
         raise ValueError("unknown reply type %r" % kind)
     if bots > players:

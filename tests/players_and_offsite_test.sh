@@ -107,6 +107,7 @@ def goldsrc_mod_info(players, bots, vac=1, mod=1):
 (work / "gold_mod_one_human.pkt").write_bytes(goldsrc_mod_info(players=1, bots=0, vac=1, mod=1))
 (work / "source_bad_bots.pkt").write_bytes(source_info(players=2, bots=5))
 (work / "gold_bad_bots.pkt").write_bytes(goldsrc_mod_info(players=1, bots=4, vac=1, mod=0))
+(work / "gold_missing_bots.pkt").write_bytes(goldsrc_mod_info(players=0, bots=0, mod=0)[:-1])
 (work / "empty.pkt").write_bytes(b"")
 PY
 
@@ -136,6 +137,13 @@ ask_players "$(cat "${WORK}/peer.port")"
 stop_peer
 assert_eq "goldsrc bots > players exits 2" 2 "${status}"
 assert_contains "goldsrc bots > players prints unknown" "$(cat "${WORK}/players.err")" "unknown"
+
+# A missing bot count must not be treated as an idle server.
+start_peer "${WORK}/gold_missing_bots.pkt"
+ask_players "$(cat "${WORK}/peer.port")"
+stop_peer
+assert_eq "goldsrc missing bot count exits 2" 2 "${status}"
+assert_eq "goldsrc missing bot count prints no player count" "" "${output}"
 
 # 4) Truncated challenge reply (< 9 bytes) must exit 2 immediately.
 start_peer "${WORK}/empty.pkt" short-challenge
