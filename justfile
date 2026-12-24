@@ -130,6 +130,7 @@ test:
     bash tests/reboot_if_idle_test.sh
     bash tests/players_and_offsite_test.sh
     bash tests/sandbox_test.sh
+    bash tests/exec_check_test.sh
     bash tests/harden_elf_test.sh
     bash tests/harden_runtime_test.sh
     bash tests/qol_test.sh
