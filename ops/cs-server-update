@@ -211,7 +211,10 @@ units() {
             case "${word}" in
                 channel=main | channel=release) channel="${word#channel=}" ;;
                 channel=*) log "error: bad channel in ${UNITS_FILE}: ${line}" >&2; exit 1 ;;
-                *) companions="${companions:+${companions} }${word}" ;;
+                *)
+                    valid_unit_name "${word}" || { log "error: bad unit name in ${UNITS_FILE}: ${word}" >&2; exit 1; }
+                    companions="${companions:+${companions} }${word}"
+                    ;;
             esac
         done
         valid_unit_name "${name}" || { log "error: bad unit name in ${UNITS_FILE}: ${name}" >&2; exit 1; }
@@ -544,16 +547,14 @@ group_members() {
     fi
     for member in ${extra[@]+"${extra[@]}"}; do
         [[ -n "${member}" ]] || continue
-        valid_unit_name "${member}" || { log "error: bad unit name ${member}"; return 1; }
+        valid_unit_name "${member}" || { log "error: bad unit name ${member}" >&2; return 1; }
         printf '%s\n' "${member}"
     done
 }
 
-# Roll back the units named in the arguments. Health is the game port of any
-# primary in this set, including one whose sidecar was the unit that changed.
-rollback_names() {
-    local name file old port companions want c
-    log "ROLLING BACK"
+# Restore modified unit files back to their pre-rollout Image= lines.
+restore_files() {
+    local name file old
     for name in "$@"; do
         file="${QUADLET_DIR}/${name}.container"
         old=$(cat "${STATE_DIR}/${name}.image")
@@ -562,6 +563,14 @@ rollback_names() {
             log "restored ${name} to Image=${old}"
         fi
     done
+}
+
+# Roll back the units named in the arguments. Health is the game port of any
+# primary in this set, including one whose sidecar was the unit that changed.
+rollback_names() {
+    local name port companions want c
+    log "ROLLING BACK"
+    restore_files "$@"
     systemctl --user daemon-reload || true
     for name in "$@"; do
         systemctl --user restart "${name}" || log "error: restart of rolled-back ${name} failed"
@@ -600,7 +609,11 @@ apply_image() {
         done < <(group_members "${name}" "${companions}")
         for member in "${members[@]}"; do
             file="${QUADLET_DIR}/${member}.container"
-            [[ -f "${file}" ]] || { log "error: missing ${file}"; return 1; }
+            if [[ ! -f "${file}" ]]; then
+                log "error: missing ${file}"
+                ((${#changed[@]} == 0)) || restore_files "${changed[@]}"
+                return 1
+            fi
         done
         primaries+=("${name}")
         ports+=("${port}")
@@ -623,8 +636,12 @@ apply_image() {
                 log "dry-run: ${member} would set ${new} (was Image=${old})"
                 continue
             fi
+            if ! rewrite_image "${file}" "${new}"; then
+                log "error: could not rewrite ${file}"
+                ((${#changed[@]} == 0)) || restore_files "${changed[@]}"
+                return 1
+            fi
             printf '%s\n' "${old}" > "${STATE_DIR}/${member}.image"
-            rewrite_image "${file}" "${new}" || { log "error: could not rewrite ${file}"; return 1; }
             changed+=("${member}")
             log "${member}: ${new}"
         done
@@ -636,7 +653,11 @@ apply_image() {
         log "${image} (${channel}): nothing to change"
         return 0
     fi
-    systemctl --user daemon-reload
+    if ! systemctl --user daemon-reload; then
+        log "error: daemon-reload failed"
+        restore_files "${changed[@]}"
+        return 1
+    fi
     for member in "${changed[@]}"; do
         log "restarting ${member}"
         systemctl --user restart "${member}" || { rollback_names "${changed[@]}"; return 1; }
