@@ -60,6 +60,12 @@ jobs:
           push: false
           load: true
           tags: ${{ env.LOCAL_IMAGE }}
+          # The apt layer's cache key does not change when Debian publishes a
+          # fix, so a cached build ships the old packages. Rebuild the stage
+          # that installs the runtime packages; the builder stage (SteamCMD
+          # and the HLDS download) stays cached. The push step below reuses
+          # the layers built here, so what is pushed is what was scanned.
+          no-cache-filters: runtime-base
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
 
