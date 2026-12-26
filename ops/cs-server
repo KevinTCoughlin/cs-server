@@ -196,6 +196,8 @@ cmd_serve() {
         -p "${PORT}:${PORT}/udp"
         -m "${MEMORY}" -c "${CPUS}"
         --cap-drop ALL
+        # The server writes only to the state folder and /tmp (console FIFO).
+        --read-only --tmpfs /tmp
     )
     local f
     for f in "${CONFIG_FILES[@]}"; do

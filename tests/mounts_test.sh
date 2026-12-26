@@ -74,8 +74,8 @@ if grep -F -- "${state}:ro" compose.yml quadlet/scoutzknivez.container justfile 
     failed=1
 fi
 
-# Read-only root filesystem with a tmpfs for the console FIFO, on the paths
-# whose engine supports it (not Apple container).
+# Read-only root filesystem with a tmpfs for the console FIFO, on
+# every path.
 expect compose.yml 1 "read_only: true"
 expect compose.yml 1 "- /tmp"
 expect quadlet/scoutzknivez.container 1 "ReadOnly=true"
@@ -83,6 +83,8 @@ expect quadlet/scoutzknivez.container 1 "Tmpfs=/tmp"
 expect install.sh 1 "ReadOnly=true"
 expect install.sh 1 "--read-only"
 expect install.sh 2 "/tmp"
+expect justfile 1 "--read-only --tmpfs /tmp"
+expect ops/cs-server 1 "--read-only --tmpfs /tmp"
 
 # Docker and Podman run the server under their built-in seccomp profiles: no
 # deployment path names a profile or turns seccomp off. The image still

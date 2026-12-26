@@ -53,18 +53,15 @@ fi
 
 # Same hardening as the deployment paths: read-only root, a tmpfs for the
 # console FIFO, a state volume. Docker runs under its built-in seccomp
-# profile. Apple container gets a state folder
-# and a writable root, as in ops/cs-server.
+# profile. Apple container gets a state folder, as in ops/cs-server.
 STATE="cs-e2e-state-$$"
 STATE_DIR=""
-READ_ONLY=1
 case "${ENGINE}" in
     docker) RUN_FLAGS=(--cap-drop ALL --security-opt no-new-privileges:true --read-only --tmpfs /tmp -v "${STATE}:/hlds/state") ;;
     podman) RUN_FLAGS=(--cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp -v "${STATE}:/hlds/state") ;;
     container)
         STATE_DIR=$(mktemp -d)
-        READ_ONLY=0
-        RUN_FLAGS=(--cap-drop ALL -m "${CS_MEMORY:-640M}" -c "${CS_CPUS:-2}" -v "${STATE_DIR}:/hlds/state")
+        RUN_FLAGS=(--cap-drop ALL --read-only --tmpfs /tmp -m "${CS_MEMORY:-640M}" -c "${CS_CPUS:-2}" -v "${STATE_DIR}:/hlds/state")
         ;;
     *) fail "usage: ${0##*/} [docker|podman|container] [image]" ;;
 esac
@@ -277,10 +274,8 @@ grep -qE '^hlds_server_fps [1-9][0-9]*\.[0-9]$' <<< "${metrics}" || fail "metric
 grep -qE '^hlds_uptime_seconds [0-9]+$' <<< "${metrics}" || fail "metrics: no uptime"
 step "metrics: players, map, uptime and FPS with NOMASTER=1"
 
-if [[ "${READ_ONLY}" == "1" ]]; then
-    if "${ENGINE}" exec "${NAME}" sh -c ': > /hlds/cstrike/e2e-probe' 2>/dev/null; then
-        fail "the root filesystem is writable; the run flags ask for read-only"
-    fi
+if "${ENGINE}" exec "${NAME}" sh -c ': > /hlds/cstrike/e2e-probe' 2>/dev/null; then
+    fail "the root filesystem is writable; the run flags ask for read-only"
 fi
 if warning=$(tr -d '\r' < "${LOG}" | grep -a 'WARNING: .* is not writable'); then
     fail "the state volume is not writable by the server: ${warning}"
