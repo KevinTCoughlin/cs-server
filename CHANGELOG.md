@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+- **`CS_DNS` on macOS.** A nameserver address for the image build and the server, for a Mac where Apple `container`'s default resolver does not answer. Set it in `~/.config/cs-server/env` or the shell
+
+### Fixed
+- **The image builds on Apple `container` 1.8.0.** `cs-server build` and `update` failed with "Stream unexpectedly closed": the Containerfile, even without its comments, was too close to the builder's 16 KiB limit. Three long steps moved into `scripts/stock-game.sh`, `scripts/dod-plugins.sh` and `scripts/image-layout.sh` (16,317 to 11,642 bytes), and `tests/ops_test.sh` now keeps it under 13 KiB
+
 ## [1.6.1] - 2026-12-26
 
 ### Added

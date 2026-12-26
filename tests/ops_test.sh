@@ -191,10 +191,15 @@ fresh
 ops -- install
 expect_ok "install"
 assert_contains "install builds a missing image" "${calls}" "container build --platform linux/arm64 -t localhost/cs-server:latest --build-arg MAP_POLICY=local -f "
-# Apple's builder refuses a Containerfile over 16384 bytes (apple/container#735).
+assert_not_contains "no nameserver unless CS_DNS is set" "${calls}" "--dns"
+# Apple's builder refuses a Containerfile over 16384 bytes (apple/container#735),
+# and some below it: with container 1.8.0 a 15196-byte copy failed ("Stream
+# unexpectedly closed") and a 13543-byte one built. Move a long RUN into
+# scripts/ rather than raising this.
+limit=13312
 built="${STATE}/containerfile"
 size=$(wc -c < "${built}")
-[[ "${size}" -lt 16384 ]] || fail "the Containerfile handed to the builder is ${size} bytes; Apple container's limit is 16384"
+[[ "${size}" -lt "${limit}" ]] || fail "the Containerfile handed to the builder is ${size} bytes; keep it under ${limit} for Apple container"
 comments=$(grep -cE '^[[:space:]]*#' "${built}") || true
 assert_eq "the built Containerfile has no comment lines" 0 "${comments}"
 instructions=$(grep -cE '^(FROM|RUN|COPY|ARG|ENV|USER|WORKDIR|ENTRYPOINT|HEALTHCHECK|EXPOSE|LABEL|STOPSIGNAL|VOLUME|CMD) ' "${ROOT}/Containerfile")
@@ -221,6 +226,25 @@ fresh builder
 ops -- build
 expect_ok "build with the builder already up"
 assert_not_contains "a builder that was already running is left alone" "${calls}" "builder stop"
+
+# --- CS_DNS: a nameserver for the build and the server -----------------------
+fresh image
+ops CS_DNS=192.0.2.53 -- build
+expect_ok "build with CS_DNS"
+assert_contains "CS_DNS reaches the build" "${calls}" "container build --platform linux/arm64 --dns 192.0.2.53 -t "
+ops CS_DNS=192.0.2.53 -- serve
+expect_ok "serve with CS_DNS"
+assert_contains "CS_DNS reaches the server" "${calls}" "--dns 192.0.2.53"
+printf 'CS_DNS=2001:db8::53\n' > "${CONFIG}/env"
+ops -- build
+expect_ok "build with CS_DNS in the env file"
+assert_contains "the env file's CS_DNS reaches the build" "${calls}" "--dns 2001:db8::53 "
+ops -- serve
+expect_ok "serve with CS_DNS in the env file"
+assert_contains "the env file's CS_DNS reaches the server" "${calls}" "--dns 2001:db8::53"
+ops CS_DNS=resolver.example -- build
+expect_die "a CS_DNS that is not an address" "Invalid CS_DNS"
+assert_not_contains "an invalid CS_DNS builds nothing" "${calls}" "container build"
 
 fresh
 ops CS_KEEP_BUILDER=1 -- build

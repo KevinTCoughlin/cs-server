@@ -157,41 +157,12 @@ RUN [ "${GAME}" != cstrike ] || { curl -fsSL "https://raw.githubusercontent.com/
     rm -f /tmp/bot_profiles.zip; }
 
 # Every game but Counter-Strike (whose files come from config/ and plugins/)
-# keeps its stock files with three changes: liblist.gam loads Metamod, which
-# finds the game library itself; Metamod loads AMX Mod X; and server.cfg gets
-# a hostname and the shared settings appended. A stock bot_quota line goes:
-# server.cfg runs on every map and would undo the entrypoint's BOTS setting.
-RUN --mount=type=bind,source=config/games/common.cfg,target=/usr/local/src/cs-server/common.cfg \
-    . /usr/local/share/cs-server/game.env && \
-    [ "${GAME}" = cstrike ] || { \
-    sed -i 's|^gamedll_linux .*|gamedll_linux "addons/metamod/metamod_i386.so"|' "${GAME}/liblist.gam" && \
-    grep -q '^gamedll_linux "addons/metamod/metamod_i386.so"' "${GAME}/liblist.gam" && \
-    echo 'linux addons/amxmodx/dlls/amxmodx_mm_i386.so' > "${GAME}/addons/metamod/plugins.ini" && \
-    printf '\n; cs-server\nmetrics.amxx\n' >> "${GAME}/addons/amxmodx/configs/plugins.ini" && \
-    touch "${GAME}/server.cfg" "${GAME}/mapcycle.txt" && \
-    sed -i -e '/^[[:space:]]*hostname[[:space:]]/d' -e '/^[[:space:]]*bot_quota[[:space:]]/d' "${GAME}/server.cfg" && \
-    { printf '\nhostname "%s"\n' "${GAME_TITLE}"; cat /usr/local/src/cs-server/common.cfg; \
-      [ "${GAME_BOTS}" != 1 ] || printf '\n// Bots play without waiting for a person to join\nbot_join_after_player 0\nbot_quota_mode "fill"\n'; \
-    } >> "${GAME}/server.cfg" && \
-    test -f "${GAME}/maps/${GAME_MAP}.bsp"; }
-
-# tfc.so needs a newer C++ runtime (CXXABI_1.3.8) than the libstdc++ HLDS
-# ships beside its binary, which the loader finds first. Without that copy it
-# uses the system's 32-bit one, installed by i386-compat.sh.
-#
-# Valve's files are not all lower case (tfc/events/wpn/Tf_sg.sc) and the
-# game asks for them in lower case. On x86 the engine finds them anyway; under
-# qemu-i386 on arm64 it does not, and the server dies precaching the first
-# map. A lower-case link next to each such file serves both.
-RUN if [ "${GAME}" = tfc ]; then rm -f libstdc++.so.6 libgcc_s.so.1; fi && \
-    if [ "${GAME}" != cstrike ]; then \
-        find "${GAME}" -path "${GAME}/addons" -prune -o -type f -name '*[A-Z]*' -exec sh -c '\
-            for file; do \
-                name=${file##*/}; \
-                link="${file%/*}/$(printf "%s" "${name}" | tr "[:upper:]" "[:lower:]")"; \
-                [ -e "${link}" ] || ln -s "${name}" "${link}"; \
-            done' sh {} +; \
-    fi
+# keeps its stock files, pointed at Metamod and AMX Mod X. The longer steps
+# are scripts, not RUN blocks: Apple's builder refuses a Containerfile near
+# 16 KiB (tests/ops_test.sh has the limit).
+RUN --mount=type=bind,source=scripts/stock-game.sh,target=/usr/local/src/cs-server/stock-game.sh \
+    --mount=type=bind,source=config/games/common.cfg,target=/usr/local/src/cs-server/common.cfg \
+    bash /usr/local/src/cs-server/stock-game.sh /usr/local/src/cs-server/common.cfg
 
 # Ensure binaries are executable and set the game's Steam app id. The engine
 # would write it at start, but the root filesystem is read-only: with
@@ -334,44 +305,9 @@ COPY --chown=hlds:hlds config/dod/server.cfg config/dod/pub.cfg config/dod/match
 COPY --chown=hlds:hlds config/dod/mapcycle.txt config/dod/mapcycle-match.txt /hlds/dod/
 # Compiled for every game so this stage can copy it; only Day of Defeat loads it.
 COPY --from=plugins --chown=hlds:hlds /out/dodmode.amxx /hlds/dod/addons/amxmodx/plugins/dodmode.amxx
-# stats.amxx and stats_logging.amxx need DoDX. The addon ships them commented
-# out; DoDX itself is in the auto-load section of modules.ini and loads when
-# those plugins are enabled. Listing dodx a second time makes Metamod refuse
-# it ("already loaded"), so it stays commented. Fail the build if a listed
-# map is not in app 90, and say which check failed.
-RUN set -eu; \
-    ini=/hlds/dod/addons/amxmodx/configs/plugins.ini; \
-    modules=/hlds/dod/addons/amxmodx/configs/modules.ini; \
-    plug=/hlds/dod/addons/amxmodx/plugins; \
-    for name in stats.amxx stats_logging.amxx; do \
-        if [ ! -f "${plug}/${name}" ]; then \
-            echo "Day of Defeat addon has no ${name}" >&2; \
-            exit 1; \
-        fi; \
-        if grep -q "^${name}" "${ini}"; then \
-            :; \
-        elif grep -q "^;[[:space:]]*${name}" "${ini}"; then \
-            sed -i "s/^;[[:space:]]*${name}/${name}/" "${ini}"; \
-        else \
-            printf '%s\n' "${name}" >> "${ini}"; \
-        fi; \
-    done; \
-    grep -q "^stats.amxx" "${ini}"; \
-    grep -q "^;dodx$" "${modules}"; \
-    test -f /hlds/dod/addons/amxmodx/modules/dodx_amxx_i386.so; \
-    grep -q '^dodmode.amxx' "${ini}" || printf '%s\n' dodmode.amxx >> "${ini}"; \
-    for cycle in mapcycle.txt mapcycle-match.txt; do \
-        while IFS= read -r map || [ -n "${map}" ]; do \
-            case "${map}" in \
-                "" | //*) continue ;; \
-            esac; \
-            map=${map%%[[:space:]]*}; \
-            if [ ! -f "/hlds/dod/maps/${map}.bsp" ]; then \
-                echo "mapcycle ${cycle} lists ${map}, which app 90 did not install" >&2; \
-                exit 1; \
-            fi; \
-        done < "/hlds/dod/${cycle}"; \
-    done
+# The stats plugins, and a check that every map in the cycles is in app 90.
+RUN --mount=type=bind,source=scripts/dod-plugins.sh,target=/usr/local/src/cs-server/dod-plugins.sh \
+    bash /usr/local/src/cs-server/dod-plugins.sh
 FROM runtime-base AS game-tfc
 FROM runtime-base AS game-valve
 FROM runtime-base AS game-gearbox
@@ -400,70 +336,15 @@ COPY --chmod=755 scripts/metrics.pl /metrics.pl
 # Counter-Strike has it from its own plugin copy above; same file.
 COPY --from=plugins --chown=hlds:hlds /out/metrics.amxx /hlds/${GAME}/addons/amxmodx/plugins/metrics.amxx
 
-# Everything the server writes at run time lives under /hlds/state, so one
-# volume there keeps bans, admins, stats and logs across container
-# replacement and the rest of the image can be mounted read-only. HLDS and
-# AMX Mod X only know their own paths, so those become symlinks into it;
-# entrypoint.sh creates the targets. users.ini is the one file with shipped
-# content: its default is kept aside to seed a new volume. /hlds/.runtime
-# (console FIFO) points into /tmp for the same reason. The bots write a
-# navigation mesh for any map that ships without one, straight to
-# <game>/maps/<map>.nav: each such map gets a link, so the mesh is built
-# once and kept. Without it the save fails and the map reloads in a loop.
-# Counter-Strike also links one for every pinned map, including a map whose
-# bsp is only on the host. The link is not map content, so the publish check
-# ignores a symlink into /hlds/state/nav/.
-RUN . /usr/local/share/cs-server/game.env && \
-    cs="/hlds/${GAME}" && amx="${cs}/addons/amxmodx" && \
-    install -d -o hlds -g hlds /hlds/state && \
-    install -d /usr/local/share/cs-server && \
-    mv "${amx}/configs/users.ini" /usr/local/share/cs-server/users.ini && \
-    chmod 644 /usr/local/share/cs-server/users.ini && \
-    rm -rf "${amx}/logs" "${cs}/logs" && \
-    ln -s /hlds/state/banned.cfg "${cs}/banned.cfg" && \
-    ln -s /hlds/state/listip.cfg "${cs}/listip.cfg" && \
-    ln -s /hlds/state/logs "${cs}/logs" && \
-    ln -s /hlds/state/amxmodx/users.ini "${amx}/configs/users.ini" && \
-    ln -s /hlds/state/amxmodx/cmdaccess.ini "${amx}/configs/cmdaccess.ini" && \
-    ln -s /hlds/state/amxmodx/logs "${amx}/logs" && \
-    { [ -z "${GAME_STATS}" ] || ln -s "/hlds/state/amxmodx/${GAME_STATS}" "${amx}/data/${GAME_STATS}"; } && \
-    ln -s /hlds/state/amxmodx/vault.ini "${amx}/data/vault.ini" && \
-    ln -s /hlds/state/amxmodx/vault "${amx}/data/vault" && \
-    ln -s /hlds/state/amxmodx/records "${amx}/data/records" && \
-    ln -s /hlds/state/amxmodx/zones "${amx}/data/zones" && \
-    ln -s /tmp/hlds-runtime /hlds/.runtime && \
-    ln -s /hlds/.runtime/metrics.prom "${amx}/data/metrics.prom" && \
-    if [ "${GAME_BOTS}" = 1 ]; then \
-        for bsp in "${cs}"/maps/*.bsp; do \
-            nav="${bsp%.bsp}.nav"; \
-            [ -e "${nav}" ] || ln -s "/hlds/state/nav/${nav##*/}" "${nav}"; \
-        done; \
-        if [ "$GAME" = cstrike ]; then while IFS= read -r row || [ -n "$row" ]; do name=${row%%	*}; case "$name" in ""|\#*) continue;; esac; nav="$cs/maps/$name.nav"; [ -e "$nav" ] || ln -s "/hlds/state/nav/$name.nav" "$nav"; done < /usr/local/share/cs-server/maps-manifest.tsv; fi; \
-    fi
+# Links into the /hlds/state volume for everything the server writes, plus the
+# Steam SDK link and the FastDL tree.
+RUN --mount=type=bind,source=scripts/image-layout.sh,target=/usr/local/src/cs-server/image-layout.sh \
+    bash /usr/local/src/cs-server/image-layout.sh
 
 # Docker's upstream default seccomp profile. Nothing current uses it:
 # install.sh from 1.1 to 1.4 reads it out of the image for `docker run` and
 # would otherwise run unconfined (see ops/seccomp/README.md).
 COPY --chmod=644 ops/seccomp/docker-default.json /usr/local/share/cs-server/seccomp.json
-
-# Create Steam SDK symlink for steamclient.so (fixes Docker Desktop on Windows)
-#
-# The FastDL tree (scripts/fastdl.sh serves it): links to what a client
-# downloads from a server and to nothing else. No settings, ban lists, admin
-# files or plugins.
-RUN . /usr/local/share/cs-server/game.env && \
-    mkdir -p /home/hlds/.steam/sdk32 && \
-    ln -s /hlds/steamclient.so /home/hlds/.steam/sdk32/steamclient.so && \
-    chown -R hlds:hlds /home/hlds && \
-    fastdl="/usr/local/share/cs-server/fastdl/${GAME}" && \
-    mkdir -p "${fastdl}" && \
-    for dir in maps sound sprites models gfx overviews; do \
-        [ ! -d "/hlds/${GAME}/${dir}" ] || ln -s "/hlds/${GAME}/${dir}" "${fastdl}/${dir}"; \
-    done && \
-    for wad in "/hlds/${GAME}"/*.wad; do \
-        [ ! -e "${wad}" ] || ln -s "${wad}" "${fastdl}/"; \
-    done && \
-    test -e "${fastdl}/maps/${GAME_MAP}.bsp"
 
 LABEL io.github.kevintcoughlin.cs-server.game="${GAME}" \
       org.opencontainers.image.title="cs-server (${GAME})" \

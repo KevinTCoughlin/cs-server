@@ -338,10 +338,10 @@ assert_not_contains "a stock sky is not an uncleared extra" "${output}" "2desert
 # state volume, which is what lets bots write it once.
 # shellcheck disable=SC2016 # ${nav} is the image build's shell, not this test
 assert_contains "missing nav meshes link into the state volume" \
-    "$(cat "${ROOT}/Containerfile")" 'ln -s "/hlds/state/nav/${nav##*/}"'
-# shellcheck disable=SC2016 # $name is the image build's shell, not this test
+    "$(cat "${ROOT}/scripts/image-layout.sh")" 'ln -s "/hlds/state/nav/${nav##*/}"'
+# shellcheck disable=SC2016 # ${name} is the image build's shell, not this test
 assert_contains "pinned maps get a nav link even when the bsp is not in the image" \
-    "$(cat "${ROOT}/Containerfile")" 'nav="$cs/maps/$name.nav"'
+    "$(cat "${ROOT}/scripts/image-layout.sh")" 'nav="${cs}/maps/${name}.nav"'
 assert_contains "publish check ignores state nav symlinks" \
     "$(cat "${ROOT}/scripts/check-published-maps.sh")" '/hlds/state/nav/*'
 [[ ! -e "${ROOT}/maps/de_dust2_xmas.nav" && ! -e "${ROOT}/docs/cstrike/maps/de_dust2_xmas.nav" ]] ||

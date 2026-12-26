@@ -21,6 +21,9 @@ on:
       - 'Containerfile'
       - 'entrypoint.sh'
       - 'scripts/game-env.sh'
+      - 'scripts/stock-game.sh'
+      - 'scripts/dod-plugins.sh'
+      - 'scripts/image-layout.sh'
       - 'config/games/**'
       - 'config/dod/**'
       - 'tests/e2e_game_test.sh'
@@ -68,7 +71,7 @@ jobs:
           archs="amd64 arm64"
           if [[ "${EVENT}" == "pull_request" ]]; then
             files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --paginate -q '.[].filename')
-            if ! grep -qxE 'scripts/game-env\.sh|config/games/.*|tests/e2e_game_test\.sh|\.github/workflows/games\.yml' <<< "${files}"; then
+            if ! grep -qxE 'scripts/(game-env|stock-game|dod-plugins|image-layout)\.sh|config/games/.*|tests/e2e_game_test\.sh|\.github/workflows/games\.yml' <<< "${files}"; then
               games="dod"
               archs="amd64"
             fi
