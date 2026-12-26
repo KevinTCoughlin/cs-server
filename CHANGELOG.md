@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-26
+
 ### Added
 - **Seeded fuzz test of the config generators.** `tests/fuzz_config_test.sh` (in `just test` and CI) feeds hostile values (spaces, quotes, `$`, backticks, newlines, `%`, backslashes, `;`, `&`, a leading `-`, ` +command`, unicode, long values, glob characters) to `SERVER_HOSTNAME` on the HLDS command line, `install.sh --print-unit`, the `server.cfg` hostname, `overlay-host-maps.sh volumes`, the launchd plists and `CS_UPDATE_CALENDAR`, and checks with `tests/fuzz_oracles.py` that each value is refused or comes back unchanged. `FUZZ_SEED`, `FUZZ_ITERATIONS` and `FUZZ_ONLY` pick a run; `FUZZ_SYSTEMD=1` also runs Podman's quadlet and `systemd-analyze verify` on the units
 - **de_dust2_xmas, and model and sky extras.** `mapcycle-dust2.txt` adds xPaw's Christmas Dust 2 (`de_dust2_xmas`, GameBanana mod 83799). Ghost535992 re-uploaded it, so the row is `unknown-no-fastdl` and `fastdl=no`: a published image (`MAP_POLICY=cleared`), this repo, and GitHub Pages do not contain it. `hostdl=yes` lets the operator's FastDL sidecar serve the bsp, the `.res`, `sound/xmasblock/coolwind2.wav`, four `models/xmasblock/*.mdl` files and the six `gfx/env/arcn*.tga` skies from `~/cs-maps` over `sv_downloadurl`. Climb maps stay off that sidecar. On the VPS: `just fetch-maps-host de_dust2_xmas`, then `CS_FASTDL=1 CS_MAPS_LOCAL=1 bash install.sh`. No new environment variable. `scripts/fetch-maps.sh` accepts `models/<path>.mdl` and `gfx/env/<name>.tga` extras, and `scripts/install-maps.sh` copies those into a private image only. A published Counter-Strike image links `maps/<name>.nav` into the state volume for every pinned map. Host maps that did not ship a mesh also get `~/cs-maps/nav/<name>.nav` mounted writable (mode 666, no `:ro`) so ZBot can save it on a read-only root; an archive `.nav` stays read-only. `config/mapcycle-dust2-xmas.txt` is `de_dust2_xmas` alone. `SERVER_HOSTNAME` sets the browser title after `server.cfg` on every map (the plugin re-execs that file). A 24/7 pod: `CS_INSTANCE=xmas CS_PORT=27018 CS_MODE=vanilla CS_MAP=de_dust2_xmas CS_MAPCYCLE=mapcycle-dust2-xmas.txt CS_BOTS=1 CS_FASTDL=1 CS_MAPS_LOCAL=1`. About 4.1 MiB over the game connection is about 14 minutes per new player when the sidecar is not serving the map
@@ -24,6 +26,8 @@
 
 ### Changed
 - Bumped the AMX Mod X pin from build 5490 to 5491, which the version check flagged on 2026-12-14. The same build number is the base package and the per-game packages (`cstrike`, `dod`, `tfc`)
+- Bumped the pinned Debian 13 base images to the 2026-12-18 build (still 13.8). It carries the glibc (DSA-6693-1), OpenSSL (DSA-6682-1), zstd and shadow (`passwd`) security updates. 1.6.0 shipped glibc `2.41-12+deb13u5` and OpenSSL `3.5.9`
+- **The weekly rebuild installs current Debian packages.** It reused the cached apt layer, so a security fix reached the `nightly` image only after a base image bump. `nightly.yml` now rebuilds the `runtime-base` stage every week. The HLDS download stays cached. Packages that come with the base image and are not installed again still move with the base image pin
 
 ## [1.6.0] - 2026-12-06
 
@@ -250,7 +254,8 @@ First tagged release. Images for it are on ghcr.io as `1.0.0`, `1.0` and `1` (`l
 - .env.example documenting environment variables
 - Quadlet systemd unit file shipped in-repo
 
-[Unreleased]: https://github.com/KevinTCoughlin/cs-server/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/KevinTCoughlin/cs-server/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/KevinTCoughlin/cs-server/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/KevinTCoughlin/cs-server/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/KevinTCoughlin/cs-server/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/KevinTCoughlin/cs-server/compare/v1.4.1...v1.4.2
