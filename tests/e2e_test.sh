@@ -163,6 +163,27 @@ expect_cvar() {
     assert_eq "$3 ($1)" "$2" "${value}"
 }
 
+# expect_localinfo <key> <value> <why>
+# The engine prints the key and its value separately, and under Apple
+# container the console can put a line break between them: match across it.
+expect_localinfo() {
+    local key="$1" value="$2" waited=0 reply=""
+    mark
+    send localinfo
+    while [[ "${waited}" -lt $((20 * SCALE)) ]]; do
+        reply=$(since_mark '.' | tr '\n' ' ') || reply=""
+        if [[ " ${reply} " =~ [[:space:]]"${key}"[[:space:]]+"${value}"[[:space:]] ]]; then
+            return 0
+        fi
+        if [[ "${waited}" -gt 0 && $((waited % 5)) -eq 0 ]]; then
+            send localinfo
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    fail "$3: localinfo ${key} is not ${value}: ${reply}"
+}
+
 current_map() {
     local line
     line=$(ask status '^map +: +[^ ]+ ')
@@ -345,8 +366,7 @@ step "sk_switchmode error paths ok"
 switch_mode knife mapcycle-dust2.txt scoutzknivez scoutzknivez
 expect_cvar sv_gravity "${knife_gravity}" "knife gravity from modes/knife.cfg"
 expect_cvar mapcyclefile mapcycle-dust2.txt "mapcycle follows the switch"
-line=$(ask localinfo 'sk_mode')
-assert_contains "mode survives the changelevel" "${line}" "knife"
+expect_localinfo sk_mode knife "mode survives the changelevel"
 line=$(ask "sk_switchmode knife mapcycle-dust2.txt" '\[SK\] ')
 assert_contains "same mode and mapcycle is a no-op in knife too" "${line}" "already in mode knife (mapcycle-dust2.txt)"
 step "switched to knife"
