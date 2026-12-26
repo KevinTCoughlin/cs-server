@@ -154,7 +154,7 @@ for f in "${ROOT}"/config/modes/*.cfg; do
     cmp -s "${f}" "${CONFIG}/modes/${f##*/}" || fail "mode config not seeded: ${f##*/}"
 done
 for flag in "--name scoutzknivez --rm" "-p 27015:27015/udp" "-e PORT=27015" "-m 640M -c 2" \
-    "--cap-drop ALL" "-v ${CONFIG}/modes:/hlds/cstrike/modes:ro" \
+    "--cap-drop ALL" "--read-only --tmpfs /tmp" "-v ${CONFIG}/modes:/hlds/cstrike/modes:ro" \
     "-v ${CONFIG}/state:/hlds/state"; do
     assert_contains "container run flag" "${run_line}" "${flag}"
 done
