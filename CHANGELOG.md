@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- **Read-only root filesystem on macOS.** `ops/cs-server` and the justfile's Apple `container` recipes run the server with `--read-only --tmpfs /tmp`, as the Podman and Docker paths already did. It can write only to its state folder and `/tmp`. Applies on the next `cs-server update`; `tests/e2e_test.sh container` now checks it (#95)
+
 ## [1.6.1] - 2026-12-26
 
 ### Added

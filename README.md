@@ -1637,9 +1637,10 @@ The Quadlet is configured with `WantedBy=default.target`. `install.sh` runs `log
   refuses it. See [`ops/seccomp/README.md`](ops/seccomp/README.md) for the
   profile the image still carries for older installers
 - **Read-only root filesystem** — `ReadOnly=true` (Quadlet), `read_only: true`
-  (Compose), `--read-only` (`install.sh` on Docker). The server can write to
-  two places only: the [state volume](#saved-state-and-logs) and a tmpfs on
-  `/tmp` that holds the console pipe. Not set on macOS (`ops/cs-server`). For a
+  (Compose), `--read-only` (`install.sh` on Docker, `ops/cs-server` and `just up` on
+  macOS). The server can write to two places only: the
+  [state volume](#saved-state-and-logs) (a folder on macOS) and a tmpfs on
+  `/tmp` that holds the console pipe. For a
   map with no `.nav` file the bots build a navigation mesh on first load; it
   is saved in the state volume (`nav/`) and reused
 - **System user with nologin shell** — HLDS runs as a system user (`-r`) with `/usr/sbin/nologin`, preventing interactive login
