@@ -107,6 +107,9 @@ def goldsrc_mod_info(players, bots, vac=1, mod=1):
 (work / "gold_mod_one_human.pkt").write_bytes(goldsrc_mod_info(players=1, bots=0, vac=1, mod=1))
 (work / "source_bad_bots.pkt").write_bytes(source_info(players=2, bots=5))
 (work / "gold_bad_bots.pkt").write_bytes(goldsrc_mod_info(players=1, bots=4, vac=1, mod=0))
+bad_separator = bytearray(goldsrc_mod_info(players=1, bots=1))
+bad_separator[-13] = ord("X")  # Before 10 bytes of mod fields, VAC and bots.
+(work / "gold_bad_separator.pkt").write_bytes(bad_separator)
 (work / "gold_missing_bots.pkt").write_bytes(goldsrc_mod_info(players=0, bots=0, mod=0)[:-1])
 (work / "empty.pkt").write_bytes(b"")
 PY
@@ -137,6 +140,12 @@ ask_players "$(cat "${WORK}/peer.port")"
 stop_peer
 assert_eq "goldsrc bots > players exits 2" 2 "${status}"
 assert_contains "goldsrc bots > players prints unknown" "$(cat "${WORK}/players.err")" "unknown"
+
+start_peer "${WORK}/gold_bad_separator.pkt"
+ask_players "$(cat "${WORK}/peer.port")"
+stop_peer
+assert_eq "invalid GoldSrc mod separator exits 2" 2 "${status}"
+assert_eq "invalid GoldSrc mod separator prints no count" "" "${output}"
 
 # A missing bot count must not be treated as an idle server.
 start_peer "${WORK}/gold_missing_bots.pkt"

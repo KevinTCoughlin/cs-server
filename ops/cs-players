@@ -63,6 +63,8 @@ try:
         if mod:
             for _ in range(2):
                 _, idx = cstr(reply, idx)
+            if reply[idx:idx + 1] != b"\x00":
+                raise ValueError("invalid GoldSrc mod separator")
             idx += 1 + 4 + 4 + 1 + 1  # null separator, version, size, type, dll
             if idx > len(reply):
                 raise ValueError("short mod info")
