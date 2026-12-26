@@ -45,7 +45,9 @@
 # guest kernel and page cache; the game loop is one thread, steamclient's
 # threads take the second vCPU). The image builder VM (6 GB on first use) is
 # stopped again after a build unless it was already running or
-# CS_KEEP_BUILDER=1.
+# CS_KEEP_BUILDER=1. CS_DNS=<address> is the nameserver for the build and the
+# server, for a Mac where containers cannot resolve names through the default
+# one. Set it in <config>/env, where launchd's `serve` and `update` find it too.
 # Predicates (is_running, image_exists) are meant to be used in conditions.
 # shellcheck disable=SC2310
 set -euo pipefail
@@ -111,25 +113,39 @@ builder_running() {
     container list 2>/dev/null | awk '$1=="buildkit" && /running/ {f=1} END {exit !f}'
 }
 
+# The nameserver for builds and the server, or nothing for the engine's own:
+# CS_DNS from the shell, else from <config>/env.
+dns_server() {
+    local dns="${CS_DNS:-}"
+    if [[ -z "${dns}" && -f "${CONFIG_DIR}/env" ]]; then
+        dns=$(sed -n 's/^CS_DNS=//p' "${CONFIG_DIR}/env" | tail -n 1)
+    fi
+    if [[ -n "${dns}" && ! "${dns}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ && ! "${dns}" =~ ^[0-9A-Fa-f:]*:[0-9A-Fa-f:]+$ ]]; then
+        die "Invalid CS_DNS: ${dns} (expected an IP address)"
+    fi
+    printf '%s' "${dns}"
+}
+
 # A service host builds rarely, so don't leave the builder VM holding its
 # memory next to the server afterwards; a builder that was already up (e.g.
 # a dev session) is left alone.
 build_image() {
+    local dns
+    dns=$(dns_server)
     ensure_runtime
     local stop_builder=1
     if [[ "${CS_KEEP_BUILDER:-0}" == "1" ]] || builder_running; then
         stop_builder=0
     fi
     log "building ${IMAGE} (linux/arm64, i386 payload via qemu) from ${REPO}"
-    # Apple's builder refuses a Containerfile over 16 KiB (apple/container#735)
-    # and ours is past that, a third of it comments: build from a copy without
-    # them. `#!` lines stay, in case a heredoc ever carries a script.
+    # Apple's builder refuses a Containerfile near 16 KiB (apple/container#735)
+    # and ours is past that with its comments: build from a copy without them. `#!` lines stay, in case a heredoc ever carries a script.
     local slim status=0
     slim=$(mktemp "${TMPDIR:-/tmp}/cs-server-Containerfile.XXXXXX")
     grep -vE '^[[:space:]]*#([^!]|$)' "${REPO}/Containerfile" > "${slim}"
     # MAP_POLICY=local keeps maps the operator fetched. Published CI builds
     # stay on the Containerfile default, cleared.
-    (cd "${REPO}" && container build --platform linux/arm64 -t "${IMAGE}" --build-arg "MAP_POLICY=${MAP_POLICY:-local}" -f "${slim}" .) || status=$?
+    (cd "${REPO}" && container build --platform linux/arm64 ${dns:+--dns "${dns}"} -t "${IMAGE}" --build-arg "MAP_POLICY=${MAP_POLICY:-local}" -f "${slim}" .) || status=$?
     rm -f "${slim}"
     if [[ "${stop_builder}" == "1" ]]; then
         log "stopping the image builder VM"
@@ -190,6 +206,11 @@ cmd_serve() {
     args+=(-v "${CONFIG_DIR}/modes:/hlds/cstrike/modes:ro")
     # Bans, admins, stats and logs: everything the server writes.
     args+=(-v "${STATE_DIR}:/hlds/state")
+    local dns
+    dns=$(dns_server)
+    if [[ -n "${dns}" ]]; then
+        args+=(--dns "${dns}")
+    fi
     if [[ -f "${CONFIG_DIR}/env" ]]; then
         args+=(--env-file "${CONFIG_DIR}/env")
     fi
