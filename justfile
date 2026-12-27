@@ -135,6 +135,7 @@ test:
     bash tests/exec_check_test.sh
     bash tests/harden_elf_test.sh
     bash tests/harden_runtime_test.sh
+    bash tests/hlds_run_debugcore_test.sh
     bash tests/qol_test.sh
     bash tests/server_health_test.sh
     bash tests/version_check_test.sh
