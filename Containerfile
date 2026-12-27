@@ -164,12 +164,19 @@ RUN --mount=type=bind,source=scripts/stock-game.sh,target=/usr/local/src/cs-serv
     --mount=type=bind,source=config/games/common.cfg,target=/usr/local/src/cs-server/common.cfg \
     bash /usr/local/src/cs-server/stock-game.sh /usr/local/src/cs-server/common.cfg
 
-# Ensure binaries are executable and set the game's Steam app id. The engine
-# would write it at start, but the root filesystem is read-only: with
-# Half-Life's 70 left here a Counter-Strike server signs on to Steam as the
-# wrong game and every player is turned away ("STEAM validation rejected").
+# Ensure binaries are executable, patch Valve's hlds_run debugcore() hang
+# (DEBUG=0 passes `test -n "$DEBUG"` and empty PID_FILE runs bare `cat` on
+# stdin), and set the game's Steam app id. The engine would write it at start,
+# but the root filesystem is read-only: with Half-Life's 70 left here a
+# Counter-Strike server signs on to Steam as the wrong game and every player is
+# turned away ("STEAM validation rejected").
 RUN . /usr/local/share/cs-server/game.env && \
     chmod +x hlds_linux hlds_run && \
+    sed -i -e 's|if test -n "\$DEBUG" ; then|if test "$DEBUG" -eq 1 ; then|' \
+           -e 's|elif test -f core\.`cat \$PID_FILE`; then|elif test -n "$PID_FILE" \&\& test -f "$PID_FILE" \&\& test -f "core.$(cat "$PID_FILE")"; then|' \
+           hlds_run && \
+    grep -qF 'if test "$DEBUG" -eq 1 ; then' hlds_run && \
+    grep -qF 'elif test -n "$PID_FILE" && test -f "$PID_FILE" && test -f "core.$(cat "$PID_FILE")"; then' hlds_run && \
     echo "${GAME_APPID}" > steam_appid.txt && \
     grep -qx '[0-9][0-9]' steam_appid.txt
 
