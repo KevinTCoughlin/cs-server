@@ -170,6 +170,7 @@ RUN --mount=type=bind,source=scripts/stock-game.sh,target=/usr/local/src/cs-serv
 # but the root filesystem is read-only: with Half-Life's 70 left here a
 # Counter-Strike server signs on to Steam as the wrong game and every player is
 # turned away ("STEAM validation rejected").
+# hadolint ignore=SC2016
 RUN . /usr/local/share/cs-server/game.env && \
     chmod +x hlds_linux hlds_run && \
     sed -i -e 's|if test -n "\$DEBUG" ; then|if test "$DEBUG" -eq 1 ; then|' \
