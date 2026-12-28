@@ -207,9 +207,8 @@ fetch_one() {
             while IFS= read -r entry; do
                 if [[ "${entry}" == "${extra}" || "${entry}" == */"${extra}" ]]; then
                     if is_wad_extra "${extra}"; then
-                        [[ -n "${wad_dest}" ]] || wad_dest=$(wad_dir)
-                        mkdir -p "${wad_dest}"
-                        unzip -p "${file}" "${entry}" > "${wad_dest}/${extra}"
+                        mkdir -p "${work}/wads"
+                        unzip -p "${file}" "${entry}" > "${work}/wads/${extra}"
                         wad_count=$((wad_count + 1))
                     else
                         mkdir -p "${work}/extra/${extra%/*}"
@@ -234,6 +233,11 @@ fetch_one() {
 
         mkdir -p "${DEST}"
         cp "${work}/out/"* "${DEST}/"
+        if [[ -d "${work}/wads" ]]; then
+            wad_dest=$(wad_dir)
+            mkdir -p "${wad_dest}"
+            cp "${work}/wads/"*.wad "${wad_dest}/"
+        fi
         place_staged_extras "${work}/extra"
     else
         # A GoldSrc BSP starts with version 30 (0x1e) as a little-endian int.

@@ -202,6 +202,13 @@ expect_die "zip without a listed extra" "zip has no sound/arena/missing.wav"
 [[ ! -e "${TREE}/maps/arena.bsp" ]] || fail "zip without a listed extra: the map was installed anyway"
 
 reset
+row arena "${URL}" "${PACK_SUM}" test-license de_vegas.wad,sound/arena/missing.wav
+fetch CURL_SERVE="${FIX}/pack.zip"
+expect_die "zip with wad and missing extra" "zip has no sound/arena/missing.wav"
+[[ ! -e "${TREE}/maps/arena.bsp" ]] || fail "zip with wad and missing extra: the map was installed anyway"
+[[ ! -e "${TREE}/maps/wads/de_vegas.wad" ]] || fail "zip with wad and missing extra: the wad was installed anyway"
+
+reset
 row plain "${URL}" "${PLAIN_SUM}" test-license sound/arena/horn.wav
 fetch CURL_SERVE="${FIX}/plain.bsp"
 expect_die "extras on a bare bsp" "extras need a zip download"
