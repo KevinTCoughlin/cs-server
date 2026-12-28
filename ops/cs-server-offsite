@@ -25,7 +25,7 @@ SRC="${CS_BACKUP_DIR:-${HOME}/cs-server-backups}"
 
 if [[ -z "${CS_OFFSITE_REMOTE:-}" ]]; then
     [[ -f "${ENV_FILE}" ]] || { echo "error: ${ENV_FILE} not found" >&2; exit 1; }
-    perm=$(stat -c %a "${ENV_FILE}")
+    perm=$(stat -c %a "${ENV_FILE}" 2>/dev/null || stat -f %Lp "${ENV_FILE}")
     [[ "${perm}" == "600" ]] || { echo "error: ${ENV_FILE} must be mode 600 (is ${perm})" >&2; exit 1; }
     # shellcheck disable=SC1090
     source "${ENV_FILE}"
