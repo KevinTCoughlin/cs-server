@@ -1192,7 +1192,7 @@ ssh_config_is_current() {
     fi
     if [[ ! -f "${drop01}" ]] || ! cmp -s "${expected01}" "${drop01}"; then
         same=0
-    elif [[ "$(stat -c %a "${drop01}")" != "600" ]]; then
+    elif [[ "$(stat -c %a "${drop01}" 2>/dev/null || stat -f %Lp "${drop01}")" != "600" ]]; then
         same=0
     fi
     if [[ "${same}" == "1" && -f /etc/ssh/sshd_config ]]; then
@@ -1595,7 +1595,7 @@ managed_install() {
     local src="$1" dest="$2" mode="$3" cur=""
     [[ -f "${src}" ]] || error "Missing ${src}"
     if [[ -f "${dest}" ]] && cmp -s "${src}" "${dest}"; then
-        cur=$(stat -c %a "${dest}")
+        cur=$(stat -c %a "${dest}" 2>/dev/null || stat -f %Lp "${dest}")
         if [[ "${cur}" == "${mode}" ]]; then
             return 1
         fi
@@ -1738,7 +1738,7 @@ install_audit() {
 fix_mode() {
     local mode="$1" path="$2" log="$3" cur=""
     [[ -e "${path}" ]] || return 0
-    cur=$(stat -c %a "${path}")
+    cur=$(stat -c %a "${path}" 2>/dev/null || stat -f %Lp "${path}")
     [[ "${cur}" == "${mode}" ]] && return 0
     if [[ -n "${log}" ]]; then
         printf '%s %s\n' "${cur}" "${path}" >> "${log}"
@@ -2098,7 +2098,7 @@ install_offsite() {
         "${script}" "${home}/.local/bin/cs-server-offsite"
     env_file="${home}/.config/cs-server/offsite.env"
     if [[ -f "${env_file}" ]]; then
-        perm=$(stat -c %a "${env_file}")
+        perm=$(stat -c %a "${env_file}" 2>/dev/null || stat -f %Lp "${env_file}")
         if [[ "${perm}" != "600" ]]; then
             if [[ -f "${drop}" ]]; then
                 rm -f "${drop}"

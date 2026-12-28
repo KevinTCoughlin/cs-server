@@ -354,7 +354,9 @@ assert_contains "prune off still uploads" "${calls}" "copy ${WORK}/backups offsi
 assert_not_contains "prune off never deletes" "${calls}" "delete"
 assert_contains "prune off says so" "${output}" "not pruning (OFFSITE_PRUNE=0)"
 
-sed -i 's/^OFFSITE_PRUNE=0$/OFFSITE_PRUNE=maybe/' "${WORK}/config/offsite.env"
+sed 's/^OFFSITE_PRUNE=0$/OFFSITE_PRUNE=maybe/' "${WORK}/config/offsite.env" > "${WORK}/config/offsite.env.tmp"
+mv "${WORK}/config/offsite.env.tmp" "${WORK}/config/offsite.env"
+chmod 600 "${WORK}/config/offsite.env"
 offsite_case "${WORK}/config/offsite.env"
 [[ "${status}" -ne 0 ]] || fail "OFFSITE_PRUNE=maybe succeeded: ${output}"
 assert_contains "a bad prune value is rejected" "${output}" "OFFSITE_PRUNE must be 0 or 1"
@@ -635,11 +637,11 @@ nr_case() {
     rm -f "${WORK}/nr/flag" "${WORK}/nr/flag.pkgs"
     set +e
     if [[ -n "${mode}" ]]; then
-        nr_out=$(env -i PATH="${WORK}/nr:/bin" NEEDRESTART_OUT="${WORK}/nr/out" \
+        nr_out=$(env -i PATH="${WORK}/nr:/usr/bin:/bin" NEEDRESTART_OUT="${WORK}/nr/out" \
             REBOOT_REQUIRED_FILE="${WORK}/nr/flag" \
             bash "${FLAG_SH}" "${mode}" 2>&1)
     else
-        nr_out=$(env -i PATH="${WORK}/nr:/bin" NEEDRESTART_OUT="${WORK}/nr/out" \
+        nr_out=$(env -i PATH="${WORK}/nr:/usr/bin:/bin" NEEDRESTART_OUT="${WORK}/nr/out" \
             REBOOT_REQUIRED_FILE="${WORK}/nr/flag" \
             bash "${FLAG_SH}" 2>&1)
     fi
@@ -675,7 +677,7 @@ nr_case
 [[ "${nr_status}" -eq 0 ]] || fail "flag write: ${nr_out}"
 assert_contains "flag file asks for a restart" "$(cat "${WORK}/nr/flag")" "System restart required"
 assert_eq "pkgs names the kernel" "needrestart: kernel" "$(cat "${WORK}/nr/flag.pkgs")"
-env -i PATH="${WORK}/nr:/bin" NEEDRESTART_OUT="${WORK}/nr/out" \
+env -i PATH="${WORK}/nr:/usr/bin:/bin" NEEDRESTART_OUT="${WORK}/nr/out" \
     REBOOT_REQUIRED_FILE="${WORK}/nr/flag" bash "${FLAG_SH}" >/dev/null
 assert_eq "second run keeps a single flag header" "1" \
     "$(grep -c 'System restart required' "${WORK}/nr/flag")"
@@ -804,7 +806,7 @@ exit 0
 EOF
 chmod +x "${WORK}/revert/bin/"*
 : > "${WORK}/revert/calls"
-env -i PATH="${WORK}/revert/bin:/bin" SYSTEMCTL_CALLS="${WORK}/revert/calls" \
+env -i PATH="${WORK}/revert/bin:/usr/bin:/bin" SYSTEMCTL_CALLS="${WORK}/revert/calls" \
     bash "${REVERT}" "${revert_bak}" "${revert_etc}"
 assert_eq "revert restores sshd_config" "OLD" "$(cat "${revert_etc}/sshd_config")"
 assert_eq "revert restores the old drop-in" "OLD" "$(cat "${revert_etc}/sshd_config.d/00-cs-server.conf")"
@@ -813,7 +815,7 @@ assert_contains "revert reloads ssh" "$(cat "${WORK}/revert/calls")" "reload ssh
 printf 'NEW\n' > "${revert_etc}/sshd_config"
 : > "${WORK}/revert/calls"
 set +e
-revert_out=$(env -i PATH="${WORK}/revert/bin:/bin" SYSTEMCTL_CALLS="${WORK}/revert/calls" \
+revert_out=$(env -i PATH="${WORK}/revert/bin:/usr/bin:/bin" SYSTEMCTL_CALLS="${WORK}/revert/calls" \
     SSHD_FAIL=1 bash "${REVERT}" "${revert_bak}" "${revert_etc}" 2>&1)
 revert_status=$?
 set -e
