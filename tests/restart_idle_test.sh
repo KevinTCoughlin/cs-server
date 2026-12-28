@@ -159,6 +159,10 @@ printf '\377\377\377\377A\000\001\377\000' > "${WORK}/challenge.pkt"
 invoke --parse "${WORK}/challenge.pkt"
 assert_eq "challenge reply" "challenge" "${output}"
 
+printf '\377\377\377\377A\001\002' > "${WORK}/short-challenge.pkt"
+invoke --parse "${WORK}/short-challenge.pkt"
+[[ "${status}" -ne 0 ]] || fail "short challenge was accepted: ${output}"
+
 printf '\000\000\000\000I' > "${WORK}/bad-header.pkt"
 invoke --parse "${WORK}/bad-header.pkt"
 [[ "${status}" -ne 0 ]] || fail "bad header was accepted: ${output}"

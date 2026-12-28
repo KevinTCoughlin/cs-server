@@ -147,6 +147,10 @@ parse_a2s_info() {
     fi
     # 0x41, S2C_CHALLENGE. The query has to be repeated with these 4 bytes.
     if ((bytes[4] == 65)); then
+        if ((n < 9)); then
+            printf 'error: short A2S challenge reply\n' >&2
+            return 1
+        fi
         printf 'challenge\n'
         return 0
     fi
@@ -205,6 +209,10 @@ do_exchange() {
     fi
     kind=$(packet_type "${dest}")
     if [[ "${kind}" == "65" ]]; then
+        if ! parse_a2s_info "${dest}" >/dev/null; then
+            exec 3>&- || true
+            return 1
+        fi
         # One write is one UDP datagram. printf and dd as two writes would
         # send the challenge in a second packet, and a bash variable would
         # drop a 0x00 inside it. Servers do send those.
