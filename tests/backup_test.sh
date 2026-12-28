@@ -269,4 +269,121 @@ both_log=$(cat "${WORK}/both-calls")
 assert_contains "docker is used when both engines exist" "${both_log}" "docker volume ls"
 assert_not_contains "podman is not used when CS_RUNTIME=docker" "${both_log}" "podman "
 
+# commit_staging rollback: if copying from /staging fails after writing an
+# extra file and partially copying a directory, rollback must discard the
+# partial copy and restore every original file without leaving .cs-restore-old.
+RB_WORK="${WORK}/rollback-test"
+RB_STUBS="${RB_WORK}/stubs"
+RB_BIN="${RB_WORK}/bin"
+RB_LIVE="${RB_WORK}/live"
+RB_STAGE="${RB_WORK}/stage"
+mkdir -p "${RB_STUBS}" "${RB_BIN}" "${RB_LIVE}/amxmodx" "${RB_STAGE}/amxmodx"
+printf 'orig-ban\n' > "${RB_LIVE}/banned.cfg"
+printf 'orig-admin\n' > "${RB_LIVE}/amxmodx/users.ini"
+printf 'new-extra\n' > "${RB_STAGE}/aaa-extra.cfg"
+printf 'new-admin\n' > "${RB_STAGE}/amxmodx/users.ini"
+printf 'valid\n' | gzip -c > "${RB_WORK}/cs-server-state-20200105T000000Z.tar.gz"
+
+RB_REAL_CP=$(command -v cp)
+RB_REAL_MV=$(command -v mv)
+cat > "${RB_BIN}/cp" <<'EOF'
+#!/bin/bash
+if [[ "${RB_FAIL_MODE:-}" == "copy" ]]; then
+    for arg in "$@"; do
+        if [[ "${arg}" == "amxmodx" ]]; then
+            mkdir -p "${RB_LIVE_DIR}/amxmodx"
+            printf 'partial\n' > "${RB_LIVE_DIR}/amxmodx/partial.ini"
+            exit 1
+        fi
+    done
+fi
+exec "${RB_REAL_CP}" "$@"
+EOF
+cat > "${RB_BIN}/mv" <<'EOF'
+#!/bin/bash
+if [[ "${RB_FAIL_MODE:-}" == "move" ]]; then
+    for arg in "$@"; do
+        if [[ "${arg}" == "banned.cfg" && "${@: -1}" == *".cs-restore-old/" ]]; then
+            exit 1
+        fi
+    done
+fi
+exec "${RB_REAL_MV}" "$@"
+EOF
+chmod +x "${RB_BIN}/cp" "${RB_BIN}/mv"
+
+cat > "${RB_STUBS}/podman" <<'EOF'
+#!/bin/bash
+cmd="$1"
+shift
+case "${cmd}" in
+    volume)
+        case "$1" in
+            inspect) printf '%s\n' "${RB_LIVE_DIR}" ;;
+            create | rm) exit 0 ;;
+        esac
+        ;;
+    run)
+        is_sh=0
+        c_script=""
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --entrypoint)
+                    [[ "${2:-}" == "/bin/sh" ]] && is_sh=1
+                    shift 2
+                    ;;
+                -c)
+                    c_script="${2:-}"
+                    shift 2
+                    ;;
+                *) shift ;;
+            esac
+        done
+        if [[ "${is_sh}" -eq 1 ]]; then
+            rewritten="${c_script//\/live/${RB_LIVE_DIR}}"
+            rewritten="${rewritten//\/staging/${RB_STAGE_DIR}}"
+            PATH="${RB_BIN_DIR}:${PATH}" RB_LIVE_DIR="${RB_LIVE_DIR}" RB_FAIL_MODE="${RB_FAIL_MODE}" \
+                RB_REAL_CP="${RB_REAL_CP}" RB_REAL_MV="${RB_REAL_MV}" sh -c "${rewritten}"
+            exit $?
+        fi
+        # Extract phase succeeds without touching RB_STAGE_DIR (already populated).
+        cat >/dev/null
+        exit 0
+        ;;
+    ps) ;;
+    inspect) printf 'false\n' ;;
+esac
+EOF
+chmod +x "${RB_STUBS}/podman"
+
+# Phase 2 failure: copy fails after creating aaa-extra.cfg and partial amxmodx/.
+set +e
+output=$(env PATH="${RB_STUBS}:${PATH}" RB_BIN_DIR="${RB_BIN}" \
+    RB_REAL_CP="${RB_REAL_CP}" RB_REAL_MV="${RB_REAL_MV}" \
+    RB_LIVE_DIR="${RB_LIVE}" RB_STAGE_DIR="${RB_STAGE}" RB_FAIL_MODE="copy" \
+    CS_RUNTIME=podman CS_SERVER_IMAGE=busybox \
+    bash "${ROOT}/ops/backup-state.sh" --restore "${RB_WORK}/cs-server-state-20200105T000000Z.tar.gz" 2>&1)
+status=$?
+set -e
+expect_die "commit_staging copy failure exits non-zero" "Could not swap in"
+assert_eq "rollback restores banned.cfg" "orig-ban" "$(cat "${RB_LIVE}/banned.cfg" 2>/dev/null || echo MISSING)"
+assert_eq "rollback restores amxmodx/users.ini" "orig-admin" "$(cat "${RB_LIVE}/amxmodx/users.ini" 2>/dev/null || echo MISSING)"
+[[ ! -e "${RB_LIVE}/aaa-extra.cfg" ]] || fail "rollback left newly copied aaa-extra.cfg behind"
+[[ ! -e "${RB_LIVE}/amxmodx/partial.ini" ]] || fail "rollback left partially copied amxmodx/partial.ini behind"
+[[ ! -e "${RB_LIVE}/.cs-restore-old" ]] || fail "rollback left .cs-restore-old behind"
+
+# Phase 1 failure: move fails on banned.cfg after moving amxmodx; unmoved file must stay intact.
+set +e
+output=$(env PATH="${RB_STUBS}:${PATH}" RB_BIN_DIR="${RB_BIN}" \
+    RB_REAL_CP="${RB_REAL_CP}" RB_REAL_MV="${RB_REAL_MV}" \
+    RB_LIVE_DIR="${RB_LIVE}" RB_STAGE_DIR="${RB_STAGE}" RB_FAIL_MODE="move" \
+    CS_RUNTIME=podman CS_SERVER_IMAGE=busybox \
+    bash "${ROOT}/ops/backup-state.sh" --restore "${RB_WORK}/cs-server-state-20200105T000000Z.tar.gz" 2>&1)
+status=$?
+set -e
+expect_die "commit_staging move failure exits non-zero" "Could not swap in"
+assert_eq "move rollback keeps unmoved banned.cfg" "orig-ban" "$(cat "${RB_LIVE}/banned.cfg" 2>/dev/null || echo MISSING)"
+assert_eq "move rollback restores moved amxmodx/users.ini" "orig-admin" "$(cat "${RB_LIVE}/amxmodx/users.ini" 2>/dev/null || echo MISSING)"
+[[ ! -e "${RB_LIVE}/.cs-restore-old" ]] || fail "move rollback left .cs-restore-old behind"
+
 printf 'backup tests passed\n'

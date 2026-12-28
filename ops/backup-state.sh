@@ -190,8 +190,20 @@ commit_staging() {
     # shellcheck disable=SC2016 # the script runs inside the container
     script=$(cat <<'EOS'
 set -eu
+copy_started=0
 rollback() {
     if [ -d /live/.cs-restore-old ]; then
+        if [ "${copy_started}" = "1" ]; then
+            cd /live || exit 1
+            for f in .* *; do
+                case "$f" in
+                    .|..|.cs-restore-old) continue ;;
+                esac
+                if [ -e "$f" ] || [ -L "$f" ]; then
+                    rm -rf -- "$f"
+                fi
+            done
+        fi
         cd /live/.cs-restore-old || exit 1
         for f in .* *; do
             case "$f" in
@@ -201,6 +213,7 @@ rollback() {
                 mv -- "$f" /live/
             fi
         done
+        cd /live || exit 1
         rm -rf /live/.cs-restore-old
     fi
 }
@@ -215,6 +228,7 @@ for f in .* *; do
         mv -- "$f" /live/.cs-restore-old/
     fi
 done
+copy_started=1
 cd /staging
 for f in .* *; do
     case "$f" in
