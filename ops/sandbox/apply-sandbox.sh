@@ -309,6 +309,15 @@ apply_egress() {
         rm -f "${tmp}"
         return 0
     fi
+    mkdir -p "$(dirname "${LOCK}")"
+    touch "${LOCK}"
+    exec 7>>"${LOCK}"
+    if ! flock -n 7; then
+        exec 7>&-
+        rm -f "${tmp}"
+        say "could not load egress (maintenance lock busy)"
+        return 1
+    fi
     backup_once
     install -d -m 755 "$(dirname "${dest}")" "$(dirname "${unit}")"
     install -m 644 "${tmp}" "${dest}"
@@ -318,13 +327,16 @@ apply_egress() {
     # Arm the revert before the load, so a ruleset that locks this session
     # out is removed even if the confirm command never runs. A second apply
     # of the same file does not reach this line.
-    systemd-run --unit=cs-egress-autorevert --on-active=300 "${NFT}" delete table inet cs_egress
-    mkdir -p "$(dirname "${LOCK}")"
-    touch "${LOCK}"
-    if ! flock -n "${LOCK}" "${NFT}" -f "${dest}"; then
-        say "could not load egress (maintenance lock busy)"
+    if ! systemd-run --unit=cs-egress-autorevert --on-active=300 "${NFT}" delete table inet cs_egress; then
+        exec 7>&-
         return 1
     fi
+    if ! "${NFT}" -f "${dest}"; then
+        systemctl stop cs-egress-autorevert.timer >/dev/null 2>&1 || true
+        exec 7>&-
+        return 1
+    fi
+    exec 7>&-
     systemctl enable cs-server-egress.service
     say "egress loaded; auto-revert in 5 min. From a NEW ssh session: systemctl stop cs-egress-autorevert.timer"
 }

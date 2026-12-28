@@ -171,6 +171,12 @@ fi
 printf 'unknown\n' >&2
 exit 2
 EOF
+if ! command -v flock >/dev/null 2>&1; then
+    cat > "${STUBS}/flock" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+fi
 chmod +x "${STUBS}/"*
 
 run_apply() {
@@ -232,6 +238,78 @@ assert_contains "players block the restart" "${output}" "not restarting"
 assert_not_contains "players mean no restart command" "$(cat "${LOG}")" "restart "
 assert_contains "the drop-in is still installed" \
     "$(cat "${Q}/scoutzknivez.container.d/50-sandbox.conf")" "PidsLimit=128"
+
+# When the maintenance lock is busy, apply-sandbox must not overwrite the
+# installed egress rules or arm the 5-minute revert timer against them.
+BUSY_STUBS="${WORK}/busy-stubs"
+mkdir -p "${BUSY_STUBS}"
+cp "${STUBS}/"* "${BUSY_STUBS}/"
+cat > "${BUSY_STUBS}/flock" <<'EOF'
+#!/bin/bash
+exit 1
+EOF
+chmod +x "${BUSY_STUBS}/flock"
+BUSY_ROOT="${WORK}/busy-root"
+BUSY_EGRESS="${BUSY_ROOT}/etc/cs-server/egress.nft"
+mkdir -p "$(dirname "${BUSY_EGRESS}")"
+printf '# existing egress rules\n' > "${BUSY_EGRESS}"
+: > "${LOG}"
+: > "${NFTLOG}"
+set +e
+busy_out=$(env -i PATH="${BUSY_STUBS}:/usr/bin:/bin" \
+    LOG="${LOG}" NFTLOG="${NFTLOG}" LOADED="${LOADED}" ENABLED="${ENABLED}" \
+    ANSWERS="${ANSWERS}" \
+    CS_SANDBOX_ROOT="${BUSY_ROOT}" \
+    CS_USER=cs CS_UID=1000 CS_HOME="${WORK}/home" CS_SUBUID=100000 \
+    CS_HOST_IP=203.0.113.10 CS_RESOLVERS="203.0.113.1, 203.0.113.2" \
+    CS_QUADLET_DIR="${Q}" CS_PLAYERS="${BUSY_STUBS}/cs-players" \
+    CS_NFT="${BUSY_STUBS}/nft" CS_QUADLET_BIN="${BUSY_STUBS}/quadlet" \
+    CS_GITHUB_META_FILE="${WORK}/meta.json" CS_IDLE_SAMPLE_GAP=0 \
+    CS_MAINTENANCE_LOCK="${WORK}/busy.lock" \
+    bash "${ROOT}/ops/sandbox/apply-sandbox.sh" --skip-audit 2>&1)
+busy_status=$?
+set -e
+[[ "${busy_status}" -ne 0 ]] || fail "locked apply unexpectedly succeeded: ${busy_out}"
+assert_contains "locked apply reports busy lock" "${busy_out}" "maintenance lock busy"
+assert_not_contains "locked apply must not arm autorevert" "$(cat "${LOG}")" "cs-egress-autorevert"
+assert_eq "locked apply preserves existing egress.nft" "# existing egress rules" "$(cat "${BUSY_EGRESS}")"
+if grep -q '^-f ' "${NFTLOG}"; then
+    fail "locked apply loaded nft despite busy lock: $(cat "${NFTLOG}")"
+fi
+
+# When nft -f fails after arming the revert timer, apply-sandbox stops the timer
+# so the existing firewall table is not deleted five minutes later.
+FAILNFT_STUBS="${WORK}/failnft-stubs"
+mkdir -p "${FAILNFT_STUBS}"
+cp "${STUBS}/"* "${FAILNFT_STUBS}/"
+cat > "${FAILNFT_STUBS}/nft" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${NFTLOG}"
+if [[ "${1:-}" == "-f" ]]; then
+    exit 1
+fi
+exit 0
+EOF
+chmod +x "${FAILNFT_STUBS}/nft"
+FAILNFT_ROOT="${WORK}/failnft-root"
+: > "${LOG}"
+: > "${NFTLOG}"
+set +e
+failnft_out=$(env -i PATH="${FAILNFT_STUBS}:/usr/bin:/bin" \
+    LOG="${LOG}" NFTLOG="${NFTLOG}" LOADED="${LOADED}" ENABLED="${ENABLED}" \
+    ANSWERS="${ANSWERS}" \
+    CS_SANDBOX_ROOT="${FAILNFT_ROOT}" \
+    CS_USER=cs CS_UID=1000 CS_HOME="${WORK}/home" CS_SUBUID=100000 \
+    CS_HOST_IP=203.0.113.10 CS_RESOLVERS="203.0.113.1, 203.0.113.2" \
+    CS_QUADLET_DIR="${Q}" CS_PLAYERS="${FAILNFT_STUBS}/cs-players" \
+    CS_NFT="${FAILNFT_STUBS}/nft" CS_QUADLET_BIN="${FAILNFT_STUBS}/quadlet" \
+    CS_GITHUB_META_FILE="${WORK}/meta.json" CS_IDLE_SAMPLE_GAP=0 \
+    CS_MAINTENANCE_LOCK="${WORK}/failnft.lock" \
+    bash "${ROOT}/ops/sandbox/apply-sandbox.sh" --skip-audit 2>&1)
+failnft_status=$?
+set -e
+[[ "${failnft_status}" -ne 0 ]] || fail "failed nft load unexpectedly succeeded: ${failnft_out}"
+assert_contains "failed nft load stops autorevert timer" "$(cat "${LOG}")" "stop cs-egress-autorevert.timer"
 
 # Dry-run writes nothing new.
 DRYQ="${WORK}/dry-quadlet"
